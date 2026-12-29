@@ -903,6 +903,8 @@
       const MIN_STRAIGHTEN_LEN_PX = 36;   // Minimum stroke length to qualify for straight snap
       const HORIZONTAL_SNAP_DEG = 8;      // Degrees within horizontal to snap flat underline
       const TAIL_TRIM_POINTS = 2;         // Trim last 2 points when ending stroke via gesture lift
+      const MIN_DRAW_STEP_PX = 6;         // Ignore tiny micro-jitter points while drawing
+      const STROKE_SMOOTH_PASSES = 2;     // Weighted moving-average passes on commit
 
       const state = {
         color: "#FF3B30",
@@ -930,9 +932,9 @@
         primaryLandmarks: null,
         clutchLandmarks: null,
 
-        // Adaptive filters
-        indexFilter: new OneEuro2D(1.5, 0.05, 1.0),
-        eraserFilter: new OneEuro2D(1.6, 0.04, 1.0),
+        // Adaptive filters (tuned specifically for 20-30fps webcam handwriting)
+        indexFilter: new OneEuro2D(0.45, 0.005, 1.0),
+        eraserFilter: new OneEuro2D(0.9, 0.01, 1.0),
         smoothIndex: null,
         smoothEraser: null,
 
@@ -1188,6 +1190,26 @@
         return Math.hypot((a.x - b.x) * aspect, a.y - b.y);
       }
 
+      function dist3D(a, b, aspect = 1) {
+        const dz = ((a.z || 0) - (b.z || 0)) * aspect;
+        return Math.hypot((a.x - b.x) * aspect, a.y - b.y, dz);
+      }
+
+      // Angle at joint B formed by segments B->A and B->C in 3D (degrees: 180 = straight, 0 = fully folded)
+      function jointAngleDeg3D(a, b, c, aspect = 1) {
+        const bax = (a.x - b.x) * aspect;
+        const bay = a.y - b.y;
+        const baz = ((a.z || 0) - (b.z || 0)) * aspect;
+        const bcx = (c.x - b.x) * aspect;
+        const bcy = c.y - b.y;
+        const bcz = ((c.z || 0) - (b.z || 0)) * aspect;
+        const dot = bax * bcx + bay * bcy + baz * bcz;
+        const mag = Math.hypot(bax, bay, baz) * Math.hypot(bcx, bcy, bcz);
+        if (mag < 1e-6) return 180;
+        const cos = Math.max(-1, Math.min(1, dot / mag));
+        return (Math.acos(cos) * 180) / Math.PI;
+      }
+
       function snapStraightLine(start, end) {
         const dx = end.x - start.x;
         const dy = end.y - start.y;
@@ -1200,27 +1222,30 @@
       }
 
       function isThumbExtended(landmarks, aspect, palmSize, currentlyGun) {
-        const wrist = landmarks[0];
+        const thumbCmc = landmarks[1];
         const thumbMcp = landmarks[2];
+        const thumbIp = landmarks[3];
         const thumbTip = landmarks[4];
         const indexMcp = landmarks[5];
         const pinkyMcp = landmarks[17];
 
-        const tipToIndexMcp = dist2D(thumbTip, indexMcp, aspect) / palmSize;
-        const tipToPinkyMcp = dist2D(thumbTip, pinkyMcp, aspect) / palmSize;
-        const mcpToPinkyMcp = dist2D(thumbMcp, pinkyMcp, aspect) / palmSize;
-        const tipToWrist = dist2D(thumbTip, wrist, aspect);
-        const mcpToWrist = dist2D(thumbMcp, wrist, aspect);
+        // 3D thumb straightness (independent of hand rotation / tilt)
+        const mcpAngle = jointAngleDeg3D(thumbCmc, thumbMcp, thumbTip, aspect);
+        const ipAngle = jointAngleDeg3D(thumbMcp, thumbIp, thumbTip, aspect);
+        const tipToIndexMcp = dist3D(thumbTip, indexMcp, aspect) / palmSize;
+        const tipToPinkyMcp = dist3D(thumbTip, pinkyMcp, aspect) / palmSize;
+        const mcpToPinkyMcp = dist3D(thumbMcp, pinkyMcp, aspect) / palmSize;
 
-        // Hysteresis: easier to stay in gun-pause once entered
-        const idxThresh = currentlyGun ? 0.62 : 0.74;
-        const pinkyRatio = currentlyGun ? 1.08 : 1.16;
-        const wristRatio = currentlyGun ? 1.08 : 1.16;
+        // Hysteresis so gun pose doesn't flicker
+        const angleThresh = currentlyGun ? 132 : 144;
+        const idxThresh = currentlyGun ? 0.58 : 0.7;
+        const pinkyRatio = currentlyGun ? 1.06 : 1.14;
 
         return (
+          mcpAngle > angleThresh &&
+          ipAngle > angleThresh - 8 &&
           tipToIndexMcp > idxThresh &&
-          tipToPinkyMcp > mcpToPinkyMcp * pinkyRatio &&
-          tipToWrist > mcpToWrist * wristRatio
+          tipToPinkyMcp > mcpToPinkyMcp * pinkyRatio
         );
       }
 
@@ -1230,41 +1255,44 @@
         const aspect = vw / vh;
 
         const wrist = landmarks[0];
-        const palmSize = Math.max(dist2D(wrist, landmarks[9], aspect), 0.001);
+        const palmSize = Math.max(dist3D(wrist, landmarks[9], aspect), 0.001);
 
-        const isExt = (tipIdx, pipIdx, mcpIdx, loose = false) => {
-          const dTip = dist2D(landmarks[tipIdx], wrist, aspect);
-          const dPip = dist2D(landmarks[pipIdx], wrist, aspect);
-          const dMcp = dist2D(landmarks[mcpIdx], wrist, aspect);
-          return loose
-            ? dTip > dPip * 1.03 && dTip > dMcp * 1.16
-            : dTip > dPip * 1.1 && dTip > dMcp * 1.24;
+        // 3D joint-angle finger straight/folded detection (works regardless of pointing direction!)
+        const fingerPipAngle = (mcpIdx, pipIdx, tipIdx) =>
+          jointAngleDeg3D(landmarks[mcpIdx], landmarks[pipIdx], landmarks[tipIdx], aspect);
+
+        const isStraight = (mcpIdx, pipIdx, dipIdx, tipIdx, loose = false) => {
+          const pipAng = fingerPipAngle(mcpIdx, pipIdx, tipIdx);
+          const dipAng = jointAngleDeg3D(landmarks[pipIdx], landmarks[dipIdx], landmarks[tipIdx], aspect);
+          return loose ? pipAng > 120 && dipAng > 118 : pipAng > 132 && dipAng > 128;
         };
 
-        const isFolded = (tipIdx, pipIdx, loose = false) => {
-          const dTip = dist2D(landmarks[tipIdx], wrist, aspect);
-          const dPip = dist2D(landmarks[pipIdx], wrist, aspect);
-          return dTip < dPip * (loose ? 1.15 : 1.06);
+        const isCurled = (mcpIdx, pipIdx, tipIdx, loose = false) => {
+          const pipAng = fingerPipAngle(mcpIdx, pipIdx, tipIdx);
+          return pipAng < (loose ? 132 : 120);
         };
 
         const currentlyDrawing = state.isDrawing;
+        const currentlyErasing = state.isErasing;
         const currentlyGun = state.mode === "gun";
 
-        const indexExt = isExt(8, 6, 5, currentlyDrawing);
-        const middleExt = isExt(12, 10, 9, false);
-        const middleFolded = isFolded(12, 10, currentlyDrawing);
-        const ringFolded = isFolded(16, 14, currentlyDrawing);
-        const pinkyFolded = isFolded(20, 18, currentlyDrawing);
+        const indexExt = isStraight(5, 6, 7, 8, currentlyDrawing || currentlyErasing);
+        const middleExt = isStraight(9, 10, 11, 12, currentlyErasing);
+        const middleCurled = isCurled(9, 10, 12, currentlyDrawing);
+        const ringCurled = isCurled(13, 14, 16, currentlyDrawing || currentlyErasing);
+        const pinkyCurled = isCurled(17, 18, 20, currentlyDrawing || currentlyErasing);
 
-        const indexMiddleDist = dist2D(landmarks[8], landmarks[12], aspect) / palmSize;
+        // 3D distance between index tip (8) and middle tip (12) with hysteresis
+        const indexMiddleDist = dist3D(landmarks[8], landmarks[12], aspect) / palmSize;
+        const eraserDistThresh = currentlyErasing ? 0.72 : PINCH_ERASER_THRESHOLD;
 
-        // 1) Eraser: index + middle extended and close together, ring & pinky folded
-        if (indexExt && middleExt && ringFolded && pinkyFolded && indexMiddleDist < PINCH_ERASER_THRESHOLD) {
+        // 1) Eraser: index + middle extended and close together, ring & pinky curled
+        if (indexExt && middleExt && ringCurled && pinkyCurled && indexMiddleDist < eraserDistThresh) {
           return "eraser";
         }
 
-        // 2) Index extended with other 3 fingers folded -> check thumb for GUN (pen-up pause) vs PEN
-        if (indexExt && middleFolded && ringFolded && pinkyFolded) {
+        // 2) Index extended with other 3 fingers curled -> check thumb for GUN (pen-up pause) vs PEN
+        if (indexExt && middleCurled && ringCurled && pinkyCurled) {
           if (isThumbExtended(landmarks, aspect, palmSize, currentlyGun)) {
             return "gun"; // Finger gun => DO NOT DRAW
           }
@@ -1274,19 +1302,25 @@
         return "idle";
       }
 
-      // Second hand clutch: fist or thumb-index pinch triggers pen-down
+      // Second hand clutch: 3D fist or thumb-index pinch with hysteresis
       function isClutchHandActive(landmarks) {
         const vw = videoEl.videoWidth || 640;
         const vh = videoEl.videoHeight || 480;
         const aspect = vw / vh;
         const wrist = landmarks[0];
-        const palmSize = Math.max(dist2D(wrist, landmarks[9], aspect), 0.001);
+        const palmSize = Math.max(dist3D(wrist, landmarks[9], aspect), 0.001);
 
-        const pinchDist = dist2D(landmarks[4], landmarks[8], aspect) / palmSize;
-        if (pinchDist < 0.45) return true;
+        const pinchDist = dist3D(landmarks[4], landmarks[8], aspect) / palmSize;
+        const pinchThresh = state.clutchActive ? 0.56 : 0.42;
+        if (pinchDist < pinchThresh) return true;
 
-        const isFold = (tip, pip) => dist2D(landmarks[tip], wrist, aspect) < dist2D(landmarks[pip], wrist, aspect) * 1.08;
-        return isFold(8, 6) && isFold(12, 10) && isFold(16, 14) && isFold(20, 18);
+        const isCurled3D = (mcp, pip, tip) => jointAngleDeg3D(landmarks[mcp], landmarks[pip], landmarks[tip], aspect) < 120;
+        return (
+          isCurled3D(5, 6, 8) &&
+          isCurled3D(9, 10, 12) &&
+          isCurled3D(13, 14, 16) &&
+          isCurled3D(17, 18, 20)
+        );
       }
 
       function stabilizeGesture(raw) {
@@ -1507,6 +1541,23 @@
       /* =====================================================================
          8. Drawing, Erasing, Tail Trim & Hold-to-Line Straightening
          ===================================================================== */
+      function smoothStrokePoints(pts, passes = STROKE_SMOOTH_PASSES) {
+        if (pts.length < 4) return pts;
+        let current = pts.map((p) => ({ x: p.x, y: p.y }));
+        for (let pass = 0; pass < passes; pass++) {
+          const next = [current[0]];
+          for (let i = 1; i < current.length - 1; i++) {
+            next.push({
+              x: current[i - 1].x * 0.25 + current[i].x * 0.5 + current[i + 1].x * 0.25,
+              y: current[i - 1].y * 0.25 + current[i].y * 0.5 + current[i + 1].y * 0.25,
+            });
+          }
+          next.push(current[current.length - 1]);
+          current = next;
+        }
+        return current;
+      }
+
       function commitActiveStroke(trimTail = false) {
         if (!state.activeStroke) return;
 
@@ -1520,6 +1571,10 @@
           // Tail trim: drop last 2 noisy points when finger lifts
           if (trimTail && !state.didSnapCurrentStroke && st.points.length > TAIL_TRIM_POINTS + 4) {
             st.points.splice(st.points.length - TAIL_TRIM_POINTS, TAIL_TRIM_POINTS);
+          }
+          // Post-stroke multi-pass smoothing turns wobbly webcam segments into smooth ink
+          if (!state.didSnapCurrentStroke && st.points.length >= 4) {
+            st.points = smoothStrokePoints(st.points, STROKE_SMOOTH_PASSES);
           }
           state.strokes.push(st);
           redrawAllStrokes();
@@ -1583,9 +1638,9 @@
           return;
         }
 
-        // Skip micro-noise points under 1.2px
+        // Spatial deadzone: ignore tiny webcam jitter under MIN_DRAW_STEP_PX (6px)
         const stepDist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
-        if (stepDist >= 1.2) {
+        if (stepDist >= MIN_DRAW_STEP_PX) {
           pts.push({ x: pt.x, y: pt.y });
 
           // Incremental draw on drawCanvas for ultra-low latency
@@ -2015,7 +2070,7 @@
             };
           });
 
-          overlayStatus.textContent = "경량 고속 손 인식 모델 로딩 중...";
+          overlayStatus.textContent = "고정밀 손 인식 모델 로딩 중...";
 
           hands = new Hands({
             locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`,
@@ -2023,9 +2078,9 @@
 
           hands.setOptions({
             maxNumHands: 2,          // Enables optional 2-hand clutch switch
-            modelComplexity: 0,      // Lite model => significantly lower latency
-            minDetectionConfidence: 0.65,
-            minTrackingConfidence: 0.6,
+            modelComplexity: 1,      // Full model => much steadier landmarks & less wobble
+            minDetectionConfidence: 0.68,
+            minTrackingConfidence: 0.72,
           });
 
           hands.onResults(onHandResults);
