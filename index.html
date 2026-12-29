@@ -752,7 +752,9 @@
     <span>·</span>
     <span><strong>총 모양(검지+엄지)</strong> 펜 떼기</span>
     <span>·</span>
-    <span><strong>E / 상단 버튼</strong> 지우개</span>
+    <span><strong>E / [지우개]</strong> 지우기</span>
+    <span>·</span>
+    <span><strong>Ctrl+Z</strong> 되돌리기</span>
     <span>·</span>
     <span><strong>Space</strong> 누르는 동안 그리기</span>
   </div>
@@ -770,25 +772,25 @@
           <circle cx="11" cy="11" r="2" />
         </svg>
       </div>
-      <h1>에어 캔버스 Pro</h1>
-      <p>속도 적응형 필터(One Euro Filter)와 자동 직선·수평 밑줄 보정,<br />끊김 방지 버퍼·총 모양 펜 떼기 제스처를 지원합니다.</p>
+      <h1>에어 캔버스</h1>
+      <p>3D 관절 각도 인식 · 고속 끊김 방지 잠금 · 자동 직선·수평 밑줄 보정을<br />지원하는 실시간 손 인식 가상 드로잉 앱입니다.</p>
 
       <div class="guide-list">
         <div class="guide-item">
           <div class="guide-emoji">☝️</div>
-          <div><strong>펜 모드 (그리기)</strong><br /><span>검지만 펴고 <strong>엄지는 접으면</strong> 그려집니다. 끝에서 0.35초 멈추면 <strong>자동 직선·수평 밑줄</strong>로 펴집니다.</span></div>
+          <div><strong>펜 모드 (그리기)</strong><br /><span>검지를 펴고 <strong>엄지를 접으면</strong> 어느 방향이든 그려집니다. 빠르게 움직여도 <strong>끊김 방지 잠금</strong>으로 이어지며, 끝에서 0.35초 멈추면 <strong>직선·수평 밑줄</strong>로 자동 보정됩니다.</span></div>
         </div>
         <div class="guide-item">
           <div class="guide-emoji">👉</div>
-          <div><strong>총 모양 (펜 떼기 / 이동)</strong><br /><span>검지를 편 상태에서 <strong>엄지를 펴 총 모양</strong>을 만들면 선이 그려지지 않고 안전하게 이동합니다.</span></div>
+          <div><strong>총 모양 (펜 떼기 / 이동)</strong><br /><span>검지를 편 상태에서 <strong>엄지를 펴 총 모양</strong>을 만들면 선이 끊어지고 안전하게 이동합니다. (손바닥 펴기·주먹으로도 정지)</span></div>
         </div>
         <div class="guide-item">
           <div class="guide-emoji">🧽</div>
-          <div><strong>지우개 모드 (오작동 방지)</strong><br /><span>상단 <strong>[지우개]</strong> 버튼(또는 <strong>E 키</strong>)을 켜면 검지가 원형 지우개로 동작합니다.</span></div>
+          <div><strong>지우개 모드</strong><br /><span>상단 <strong>[지우개]</strong> 버튼(0.5초 호버/클릭) 또는 <strong>E 키</strong>를 켜면 검지 끝으로 정밀하게 지울 수 있습니다.</span></div>
         </div>
         <div class="guide-item">
-          <div class="guide-emoji">⌨️</div>
-          <div><strong>Space / 양손 클러치 (정밀 필기)</strong><br /><span><strong>Space 키</strong>를 누르거나, 반대 손으로 <strong>주먹/핀치</strong>하면 검지 자세를 유지한 채 선만 정확히 긋고 뗄 수 있습니다.</span></div>
+          <div class="guide-emoji">🛠️</div>
+          <div><strong>편집 도구 &amp; 단축키</strong><br /><span><strong>[직선/밑줄]</strong>, <strong>[되돌리기]</strong>(<code>Ctrl+Z</code>), <strong>[가이드]</strong>, <strong>[전체 지우기]</strong>(1.2초 호버), <strong>Space 키</strong>·양손 클러치(반대 손 주먹/핀치) 지원.</span></div>
         </div>
       </div>
 
@@ -920,7 +922,8 @@
       const TAIL_TRIM_POINTS = 2;         // Trim last 2 points when ending stroke via gesture lift
       const MIN_DRAW_STEP_PX = 4;         // Keep curves smooth even on small letters
       const STROKE_SMOOTH_PASSES = 2;     // Weighted moving-average passes on commit
-      const PEN_UP_GRACE_MS = 160;        // Grace window so dropped frames / brief flickers don't break lines
+      const PEN_UP_GRACE_MS = 380;        // Longer grace window absorbs fast-motion blur dropouts
+      const FAST_SPEED_LOCK_PX_S = 420;   // While moving faster than this, ignore pose-blur drops
 
       const state = {
         color: "#FF3B30",
@@ -942,6 +945,9 @@
         processing: false,
         lostHandAt: 0,
         gestureDropAt: 0,
+        lastIndexPt: null,
+        lastIndexTime: 0,
+        currentSpeed: 0,
 
         viewW: window.innerWidth,
         viewH: window.innerHeight,
@@ -951,9 +957,9 @@
         primaryLandmarks: null,
         clutchLandmarks: null,
 
-        // Adaptive filters (tuned specifically for 20-30fps webcam handwriting)
-        indexFilter: new OneEuro2D(0.45, 0.005, 1.0),
-        eraserFilter: new OneEuro2D(0.9, 0.01, 1.0),
+        // Adaptive filters: steady when slow (0.45), fast catch-up when moving quickly (beta 0.015)
+        indexFilter: new OneEuro2D(0.45, 0.015, 1.0),
+        eraserFilter: new OneEuro2D(0.9, 0.015, 1.0),
         smoothIndex: null,
         smoothEraser: null,
 
@@ -1687,8 +1693,22 @@
         if (stepDist >= MIN_DRAW_STEP_PX) {
           pts.push({ x: pt.x, y: pt.y });
 
-          // Incremental draw on drawCanvas for ultra-low latency
-          if (pts.length >= 3) {
+          // Incremental draw on drawCanvas for ultra-low latency (including immediate 2-point flicks!)
+          if (pts.length === 2) {
+            const p0 = pts[0];
+            const p1 = pts[1];
+            drawCtx.save();
+            drawCtx.globalCompositeOperation = "source-over";
+            drawCtx.strokeStyle = st.color;
+            drawCtx.lineWidth = st.width;
+            drawCtx.lineCap = "round";
+            drawCtx.lineJoin = "round";
+            drawCtx.beginPath();
+            drawCtx.moveTo(p0.x, p0.y);
+            drawCtx.lineTo((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
+            drawCtx.stroke();
+            drawCtx.restore();
+          } else if (pts.length >= 3) {
             const p0 = pts[pts.length - 3];
             const p1 = pts[pts.length - 2];
             const p2 = pts[pts.length - 1];
@@ -1971,6 +1991,9 @@
           commitActiveStroke(true);
           state.lostHandAt = 0;
           state.gestureDropAt = 0;
+          state.lastIndexPt = null;
+          state.lastIndexTime = 0;
+          state.currentSpeed = 0;
           state.primaryLandmarks = null;
           state.clutchLandmarks = null;
           state.clutchActive = false;
@@ -2014,6 +2037,16 @@
         state.smoothIndex = state.indexFilter.filter(rawIndex, now);
         state.smoothEraser = state.smoothIndex;
 
+        // Calculate real-time fingertip speed (px/s) for velocity-aware stroke lock
+        if (state.lastIndexPt && state.lastIndexTime > 0) {
+          const dtSec = Math.max((now - state.lastIndexTime) / 1000, 1 / 120);
+          state.currentSpeed = Math.hypot(rawIndex.x - state.lastIndexPt.x, rawIndex.y - state.lastIndexPt.y) / dtSec;
+        } else {
+          state.currentSpeed = 0;
+        }
+        state.lastIndexPt = { x: rawIndex.x, y: rawIndex.y };
+        state.lastIndexTime = now;
+
         // Air-touch toolbar hover detection (works in all hand poses)
         const isOverButton = processToolbarHover(state.smoothIndex.x, state.smoothIndex.y, now);
         if (state.inToolbarZone || isOverButton) {
@@ -2027,6 +2060,13 @@
         // Gesture classification (no error-prone auto-pinch eraser)
         const rawGesture = classifyPrimaryGesture(primary);
         let gesture = stabilizeGesture(rawGesture);
+
+        // Velocity-aware stroke lock: while actively drawing/erasing AND moving quickly,
+        // ignore motion-blur distortions that falsely look like "gun" or "idle"!
+        const isFastMoving = state.currentSpeed >= FAST_SPEED_LOCK_PX_S;
+        if ((state.isDrawing || state.isErasing) && isFastMoving) {
+          gesture = "pen";
+        }
 
         // Spacebar OR two-hand clutch forces active tool cleanly without bending drawing fingers!
         const forceActive = state.spacePressed || state.clutchActive;
@@ -2107,7 +2147,7 @@
       }
 
       /* =====================================================================
-         11. Initialization (Fast modelComplexity: 0 + 640x480 input)
+         11. Initialization (Precision model + high frameRate + anti-drop tracking)
          ===================================================================== */
       let hands = null;
 
@@ -2129,6 +2169,7 @@
               facingMode: "user",
               width: { ideal: 640 },
               height: { ideal: 480 },
+              frameRate: { ideal: 60, min: 30 },
             },
             audio: false,
           });
@@ -2149,8 +2190,8 @@
           hands.setOptions({
             maxNumHands: 2,          // Enables optional 2-hand clutch switch
             modelComplexity: 1,      // Full model => much steadier landmarks & less wobble
-            minDetectionConfidence: 0.68,
-            minTrackingConfidence: 0.72,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.5, // Keeps tracking fast motion-blurred hands instead of dropping
           });
 
           hands.onResults(onHandResults);
