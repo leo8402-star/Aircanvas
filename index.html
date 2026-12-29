@@ -1,0 +1,1640 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>에어 캔버스 — 실시간 손 인식 가상 드로잉</title>
+  <meta name="description" content="웹캠으로 손과 손가락을 실시간 인식하여 공중에 글씨를 쓰고, 허공의 버튼을 호버해 색상과 굵기를 바꿀 수 있는 에어 캔버스 웹 애플리케이션" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- MediaPipe Hands (pinned CDN version for stability) -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+
+  <style>
+    :root {
+      --glass-bg: rgba(15, 23, 42, 0.56);
+      --glass-bg-strong: rgba(15, 23, 42, 0.78);
+      --glass-border: rgba(255, 255, 255, 0.18);
+      --glass-highlight: rgba(255, 255, 255, 0.28);
+      --text-primary: #f8fafc;
+      --text-secondary: rgba(248, 250, 252, 0.74);
+      --accent-pen: #38bdf8;
+      --accent-eraser: #f59e0b;
+      --accent-hover: #22d3ee;
+      --accent-danger: #ef4444;
+      --accent-ok: #34d399;
+      --radius-pill: 999px;
+      --radius-card: 22px;
+      --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.36);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html,
+    body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #0b1120;
+      color: var(--text-primary);
+      font-family: "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    /* Hidden raw video element (drawn mirrored onto #uiCanvas) */
+    #webcam {
+      position: fixed;
+      inset: 0;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Dual canvas stage */
+    .stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #1e293b 0%, #090d16 100%);
+    }
+
+    canvas.layer {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      pointer-events: none;
+    }
+
+    /* Layer 1: Background/UI canvas (webcam, hand skeleton, cursor, dwell ring) */
+    #uiCanvas {
+      z-index: 1;
+    }
+
+    /* Layer 2: Drawing-only canvas (strokes isolated from video) */
+    #drawCanvas {
+      z-index: 2;
+    }
+
+    /* Floating top air-touch toolbar */
+    .toolbar-wrap {
+      position: fixed;
+      top: clamp(10px, 2vh, 20px);
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      max-width: calc(100vw - 24px);
+      pointer-events: none;
+    }
+
+    #toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: clamp(10px, 1.2vw, 18px);
+      padding: clamp(10px, 1.1vw, 14px) clamp(14px, 1.8vw, 24px);
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 26px;
+      backdrop-filter: blur(18px) saturate(140%);
+      -webkit-backdrop-filter: blur(18px) saturate(140%);
+      box-shadow: var(--shadow-float);
+      pointer-events: auto;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    #toolbar.is-paused {
+      border-color: rgba(34, 211, 238, 0.5);
+      background: rgba(15, 23, 42, 0.68);
+    }
+
+    .tool-group {
+      display: flex;
+      align-items: center;
+      gap: clamp(8px, 0.95vw, 14px);
+    }
+
+    .tool-divider {
+      width: 1px;
+      height: 36px;
+      background: rgba(255, 255, 255, 0.16);
+      flex-shrink: 0;
+    }
+
+    /* Common air-touch button */
+    .air-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-primary);
+      cursor: pointer;
+      outline: none;
+      transition:
+        transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 0.18s ease,
+        background-color 0.18s ease,
+        box-shadow 0.18s ease;
+      font-family: inherit;
+      font-weight: 600;
+    }
+
+    .air-btn:hover,
+    .air-btn.is-hovering {
+      transform: scale(1.08);
+      background: rgba(255, 255, 255, 0.18);
+      border-color: rgba(255, 255, 255, 0.65);
+    }
+
+    .air-btn.is-active {
+      border-color: #ffffff;
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.24), 0 8px 20px rgba(0, 0, 0, 0.35);
+    }
+
+    .air-btn.is-triggered {
+      animation: btnPop 0.36s cubic-bezier(0.2, 1.4, 0.4, 1);
+    }
+
+    @keyframes btnPop {
+      0% { transform: scale(1); }
+      40% { transform: scale(1.22); }
+      100% { transform: scale(1.04); }
+    }
+
+    /* Color buttons */
+    .color-btn {
+      width: clamp(44px, 4.2vw, 54px);
+      height: clamp(44px, 4.2vw, 54px);
+      border-radius: 50%;
+      padding: 0;
+    }
+
+    .color-swatch {
+      width: 72%;
+      height: 72%;
+      border-radius: 50%;
+      background: var(--swatch-color);
+      box-shadow: inset 0 2px 6px rgba(255, 255, 255, 0.35), 0 2px 8px rgba(0, 0, 0, 0.28);
+      pointer-events: none;
+    }
+
+    .color-btn[data-color="#FFFFFF"] .color-swatch {
+      box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(0, 0, 0, 0.28);
+    }
+
+    /* Brush width buttons */
+    .size-btn {
+      width: clamp(48px, 4.5vw, 58px);
+      height: clamp(48px, 4.5vw, 58px);
+      border-radius: 50%;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .size-dot {
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+      pointer-events: none;
+      transition: transform 0.15s ease, background-color 0.2s ease;
+    }
+
+    .size-label {
+      position: absolute;
+      bottom: -16px;
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+
+    .size-btn:hover .size-label,
+    .size-btn.is-hovering .size-label,
+    .size-btn.is-active .size-label {
+      opacity: 1;
+    }
+
+    /* Action buttons */
+    .action-btn {
+      height: clamp(46px, 4.3vw, 54px);
+      padding: 0 clamp(14px, 1.5vw, 20px);
+      border-radius: 16px;
+      font-size: clamp(12.5px, 1.05vw, 14px);
+      gap: 7px;
+      white-space: nowrap;
+      letter-spacing: -0.01em;
+    }
+
+    .action-btn svg {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      pointer-events: none;
+    }
+
+    .action-btn.btn-danger:hover,
+    .action-btn.btn-danger.is-hovering {
+      background: rgba(239, 68, 68, 0.28);
+      border-color: rgba(248, 113, 113, 0.85);
+    }
+
+    .action-btn.btn-toggle.is-on {
+      background: rgba(52, 211, 153, 0.22);
+      border-color: rgba(52, 211, 153, 0.72);
+    }
+
+    .action-btn.btn-save:hover,
+    .action-btn.btn-save.is-hovering {
+      background: rgba(56, 189, 248, 0.26);
+      border-color: rgba(56, 189, 248, 0.85);
+    }
+
+    /* Button SVG dwell progress overlay */
+    .dwell-ring {
+      position: absolute;
+      inset: -5px;
+      width: calc(100% + 10px);
+      height: calc(100% + 10px);
+      pointer-events: none;
+      overflow: visible;
+    }
+
+    .dwell-ring-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.2);
+      stroke-width: 4;
+    }
+
+    .dwell-ring-progress {
+      fill: none;
+      stroke: var(--accent-hover);
+      stroke-width: 4.5;
+      stroke-linecap: round;
+      transition: stroke 0.15s ease;
+    }
+
+    .btn-danger .dwell-ring-progress {
+      stroke: #fb7185;
+    }
+
+    /* Bottom-left status badge */
+    .status-badge {
+      position: fixed;
+      left: clamp(14px, 2vw, 24px);
+      bottom: clamp(14px, 2vw, 24px);
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-pill);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      pointer-events: none;
+    }
+
+    .status-mode {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 88px;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #94a3b8;
+      box-shadow: 0 0 10px rgba(148, 163, 184, 0.6);
+      transition: background 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .status-badge[data-mode="pen"] .status-dot {
+      background: var(--accent-pen);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.85);
+    }
+
+    .status-badge[data-mode="eraser"] .status-dot {
+      background: var(--accent-eraser);
+      box-shadow: 0 0 12px rgba(245, 158, 11, 0.85);
+    }
+
+    .status-badge[data-mode="hover"] .status-dot {
+      background: var(--accent-hover);
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.9);
+    }
+
+    .status-sep {
+      width: 1px;
+      height: 18px;
+      background: rgba(255, 255, 255, 0.2);
+    }
+
+    .status-brush {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .status-color-chip {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #ff3b30;
+      border: 1.5px solid rgba(255, 255, 255, 0.7);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    }
+
+    /* Compact gesture hint pill (bottom-right) */
+    .gesture-hint {
+      position: fixed;
+      right: clamp(14px, 2vw, 24px);
+      bottom: clamp(14px, 2vw, 24px);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 15px;
+      background: rgba(15, 23, 42, 0.48);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: var(--radius-pill);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      font-size: 12px;
+      color: var(--text-secondary);
+      pointer-events: none;
+    }
+
+    .gesture-hint span strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    /* Toast feedback */
+    #toast {
+      position: fixed;
+      left: 50%;
+      bottom: 72px;
+      transform: translateX(-50%) translateY(14px);
+      z-index: 30;
+      padding: 10px 20px;
+      background: var(--glass-bg-strong);
+      border: 1px solid var(--glass-highlight);
+      border-radius: var(--radius-pill);
+      backdrop-filter: blur(16px);
+      color: var(--text-primary);
+      font-size: 13.5px;
+      font-weight: 600;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+
+    #toast.is-visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Loading / Camera permission overlay */
+    #overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: radial-gradient(circle at 50% 40%, rgba(15, 23, 42, 0.88), rgba(2, 6, 23, 0.96));
+      backdrop-filter: blur(14px);
+      transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+
+    #overlay.is-hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .overlay-card {
+      width: 100%;
+      max-width: 440px;
+      padding: 34px 30px 28px;
+      background: rgba(30, 41, 59, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: var(--radius-card);
+      box-shadow: 0 26px 60px rgba(0, 0, 0, 0.5);
+      text-align: center;
+    }
+
+    .overlay-icon {
+      width: 58px;
+      height: 58px;
+      margin: 0 auto 16px;
+      border-radius: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(56, 189, 248, 0.16);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #38bdf8;
+    }
+
+    .overlay-card h1 {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    .overlay-card p {
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--text-secondary);
+      margin-bottom: 22px;
+    }
+
+    .guide-list {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+      margin-bottom: 24px;
+      text-align: left;
+    }
+
+    .guide-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      background: rgba(15, 23, 42, 0.52);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 14px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .guide-emoji {
+      font-size: 20px;
+      width: 28px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .guide-item strong {
+      color: #ffffff;
+    }
+
+    .guide-item span {
+      color: var(--text-secondary);
+    }
+
+    .start-btn {
+      width: 100%;
+      height: 50px;
+      border: none;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 10px 24px rgba(14, 165, 233, 0.35);
+      transition: transform 0.16s ease, filter 0.16s ease, opacity 0.16s ease;
+    }
+
+    .start-btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      filter: brightness(1.08);
+    }
+
+    .start-btn:disabled {
+      opacity: 0.7;
+      cursor: wait;
+    }
+
+    .overlay-status {
+      margin-top: 14px;
+      min-height: 18px;
+      font-size: 12.5px;
+      color: #7dd3fc;
+    }
+
+    .overlay-status.is-error {
+      color: #fca5a5;
+    }
+
+    /* Responsive adjustments */
+    @media (max-width: 980px) {
+      .tool-divider {
+        display: none;
+      }
+      #toolbar {
+        border-radius: 20px;
+        gap: 8px;
+        padding: 10px 12px;
+      }
+      .gesture-hint {
+        display: none;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .color-btn {
+        width: 38px;
+        height: 38px;
+      }
+      .size-btn {
+        width: 42px;
+        height: 42px;
+      }
+      .action-btn {
+        height: 40px;
+        padding: 0 11px;
+        font-size: 12px;
+      }
+      .status-badge {
+        left: 12px;
+        bottom: 12px;
+        padding: 8px 13px;
+        font-size: 12px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Hidden webcam feed -->
+  <video id="webcam" autoplay playsinline muted></video>
+
+  <!-- Dual Canvas Stage -->
+  <div class="stage" id="stage">
+    <!-- 1) Background / UI Canvas: mirrored webcam, hand skeleton, cursors, hover progress gauge -->
+    <canvas id="uiCanvas" class="layer"></canvas>
+    <!-- 2) Drawing-only Canvas: preserves user strokes independently from video/UI -->
+    <canvas id="drawCanvas" class="layer"></canvas>
+  </div>
+
+  <!-- Floating Air-Touch Toolbar -->
+  <div class="toolbar-wrap">
+    <nav id="toolbar" aria-label="에어 캔버스 도구 모음">
+      <!-- Color Palette -->
+      <div class="tool-group" role="group" aria-label="색상 팔레트">
+        <button type="button" class="air-btn color-btn is-active" id="btn-color-red" data-action="color" data-color="#FF3B30" data-name="빨강" data-dwell="500" title="빨강" aria-label="빨강">
+          <span class="color-swatch" style="--swatch-color: #FF3B30;"></span>
+        </button>
+        <button type="button" class="air-btn color-btn" id="btn-color-orange" data-action="color" data-color="#FF9500" data-name="주황" data-dwell="500" title="주황" aria-label="주황">
+          <span class="color-swatch" style="--swatch-color: #FF9500;"></span>
+        </button>
+        <button type="button" class="air-btn color-btn" id="btn-color-yellow" data-action="color" data-color="#FFD60A" data-name="노랑" data-dwell="500" title="노랑" aria-label="노랑">
+          <span class="color-swatch" style="--swatch-color: #FFD60A;"></span>
+        </button>
+        <button type="button" class="air-btn color-btn" id="btn-color-green" data-action="color" data-color="#34C759" data-name="초록" data-dwell="500" title="초록" aria-label="초록">
+          <span class="color-swatch" style="--swatch-color: #34C759;"></span>
+        </button>
+        <button type="button" class="air-btn color-btn" id="btn-color-blue" data-action="color" data-color="#0A84FF" data-name="파랑" data-dwell="500" title="파랑" aria-label="파랑">
+          <span class="color-swatch" style="--swatch-color: #0A84FF;"></span>
+        </button>
+        <button type="button" class="air-btn color-btn" id="btn-color-white" data-action="color" data-color="#FFFFFF" data-name="흰색" data-dwell="500" title="흰색" aria-label="흰색">
+          <span class="color-swatch" style="--swatch-color: #FFFFFF;"></span>
+        </button>
+      </div>
+
+      <div class="tool-divider" aria-hidden="true"></div>
+
+      <!-- Brush Sizes -->
+      <div class="tool-group" role="group" aria-label="펜 굵기">
+        <button type="button" class="air-btn size-btn" id="btn-size-4" data-action="size" data-size="4" data-name="얇게" data-dwell="500" title="얇게 (4px)" aria-label="얇게 4픽셀">
+          <span class="size-dot" style="width: 7px; height: 7px;"></span>
+          <span class="size-label">4px</span>
+        </button>
+        <button type="button" class="air-btn size-btn is-active" id="btn-size-10" data-action="size" data-size="10" data-name="보통" data-dwell="500" title="보통 (10px)" aria-label="보통 10픽셀">
+          <span class="size-dot" style="width: 14px; height: 14px;"></span>
+          <span class="size-label">10px</span>
+        </button>
+        <button type="button" class="air-btn size-btn" id="btn-size-20" data-action="size" data-size="20" data-name="굵게" data-dwell="500" title="굵게 (20px)" aria-label="굵게 20픽셀">
+          <span class="size-dot" style="width: 24px; height: 24px;"></span>
+          <span class="size-label">20px</span>
+        </button>
+      </div>
+
+      <div class="tool-divider" aria-hidden="true"></div>
+
+      <!-- Utility Actions -->
+      <div class="tool-group" role="group" aria-label="기능 버튼">
+        <button type="button" class="air-btn action-btn btn-danger" id="btn-clear" data-action="clear" data-name="전체 지우기" data-dwell="1200" title="전체 지우기 (1.2초 호버)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18" />
+            <path d="M8 6V4h8v2" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6" />
+            <path d="M14 11v6" />
+          </svg>
+          <span>전체 지우기</span>
+        </button>
+
+        <button type="button" class="air-btn action-btn btn-toggle is-on" id="btn-skeleton" data-action="skeleton" data-name="손 뼈대" data-dwell="500" title="손 뼈대 표시 ON/OFF">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="5" r="2" />
+            <circle cx="6" cy="12" r="2" />
+            <circle cx="18" cy="12" r="2" />
+            <circle cx="12" cy="19" r="2" />
+            <path d="M12 7v10" />
+            <path d="M7.7 10.9 10.5 6.8" />
+            <path d="M16.3 10.9 13.5 6.8" />
+          </svg>
+          <span id="skeletonLabel">손 뼈대 ON</span>
+        </button>
+
+        <button type="button" class="air-btn action-btn btn-save" id="btn-save" data-action="save" data-name="PNG 저장" data-dwell="500" title="투명 배경 PNG 저장">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>PNG 저장</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- Bottom-left Status Badge -->
+  <div class="status-badge" id="statusBadge" data-mode="idle" aria-live="polite">
+    <div class="status-mode">
+      <span class="status-dot"></span>
+      <span id="statusModeText">대기 모드</span>
+    </div>
+    <span class="status-sep"></span>
+    <div class="status-brush">
+      <span class="status-color-chip" id="statusColorChip"></span>
+      <span id="statusBrushText">빨강 · 10px</span>
+    </div>
+  </div>
+
+  <!-- Bottom-right Gesture Hint -->
+  <div class="gesture-hint" aria-hidden="true">
+    <span><strong>검지</strong> 그리기</span>
+    <span>·</span>
+    <span><strong>검지+중지 붙임</strong> 지우개</span>
+    <span>·</span>
+    <span><strong>주먹/손바닥</strong> 이동·선택</span>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Start / Loading Overlay -->
+  <div id="overlay">
+    <div class="overlay-card">
+      <div class="overlay-icon">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 19l7-7 3 3-7 7-3-3z" />
+          <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
+          <path d="M2 2l7.586 7.586" />
+          <circle cx="11" cy="11" r="2" />
+        </svg>
+      </div>
+      <h1>에어 캔버스</h1>
+      <p>웹캠으로 손가락을 인식해 공중에 자유롭게 그려 보세요.<br />상단 버튼 위에 검지를 잠시 올리면 색상과 굵기가 바뀝니다.</p>
+
+      <div class="guide-list">
+        <div class="guide-item">
+          <div class="guide-emoji">☝️</div>
+          <div><strong>펜 모드</strong><br /><span>검지만 펴서 움직이면 글씨를 그립니다.</span></div>
+        </div>
+        <div class="guide-item">
+          <div class="guide-emoji">✌️</div>
+          <div><strong>지우개 모드</strong><br /><span>검지와 중지를 펴고 서로 붙이면 지워집니다.</span></div>
+        </div>
+        <div class="guide-item">
+          <div class="guide-emoji">✋</div>
+          <div><strong>대기 / 버튼 선택</strong><br /><span>그 외 손 모양으로 획을 끊고, 상단 버튼에 호버하세요.</span></div>
+        </div>
+      </div>
+
+      <button type="button" class="start-btn" id="startBtn">웹캠 시작하기</button>
+      <div class="overlay-status" id="overlayStatus"></div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      /* =====================================================================
+         1. DOM & Canvas Setup
+         ===================================================================== */
+      const videoEl = document.getElementById("webcam");
+      const uiCanvas = document.getElementById("uiCanvas");
+      const uiCtx = uiCanvas.getContext("2d");
+      const drawCanvas = document.getElementById("drawCanvas");
+      const drawCtx = drawCanvas.getContext("2d");
+
+      const toolbarEl = document.getElementById("toolbar");
+      const airButtons = Array.from(document.querySelectorAll(".air-btn"));
+      const colorButtons = Array.from(document.querySelectorAll(".color-btn"));
+      const sizeButtons = Array.from(document.querySelectorAll(".size-btn"));
+      const skeletonBtn = document.getElementById("btn-skeleton");
+      const skeletonLabel = document.getElementById("skeletonLabel");
+
+      const statusBadge = document.getElementById("statusBadge");
+      const statusModeText = document.getElementById("statusModeText");
+      const statusColorChip = document.getElementById("statusColorChip");
+      const statusBrushText = document.getElementById("statusBrushText");
+      const toastEl = document.getElementById("toast");
+
+      const overlayEl = document.getElementById("overlay");
+      const startBtn = document.getElementById("startBtn");
+      const overlayStatus = document.getElementById("overlayStatus");
+
+      /* =====================================================================
+         2. Application State & Constants
+         ===================================================================== */
+      const ERASER_RADIUS = 40; // px (35px~45px range)
+      const TOOLBAR_SAFE_MARGIN = 14; // extra px below toolbar to pause drawing
+      const EMA_ALPHA_DRAW = 0.38; // smoothing for drawing pointer
+      const EMA_ALPHA_CURSOR = 0.45; // smoothing for cursor/hover pointer
+      const GESTURE_STABLE_FRAMES = 2; // debounce frames before switching mode
+      const PINCH_THRESHOLD = 0.56; // normalized by palm size (wrist -> middle MCP)
+
+      const state = {
+        color: "#FF3B30",
+        colorName: "빨강",
+        lineWidth: 10,
+        showSkeleton: true,
+        mode: "idle", // "pen" | "eraser" | "idle" | "hover"
+        gestureRaw: "idle",
+        gestureCandidate: "idle",
+        gestureFrames: 0,
+        running: false,
+        processing: false,
+
+        // Viewport & video layout
+        viewW: window.innerWidth,
+        viewH: window.innerHeight,
+        dpr: Math.min(window.devicePixelRatio || 1, 2),
+        videoRect: { offsetX: 0, offsetY: 0, drawW: window.innerWidth, drawH: window.innerHeight },
+
+        // Latest hand landmarks
+        landmarks: null,
+
+        // Smoothed coordinates
+        smoothIndex: null, // { x, y }
+        smoothEraser: null, // { x, y }
+
+        // Stroke state (for quadraticCurveTo)
+        isDrawing: false,
+        lastStrokePt: null,
+        lastMidPt: null,
+        isErasing: false,
+        lastErasePt: null,
+
+        // Air-touch hover dwell state
+        hoveredBtn: null,
+        hoverStartTime: 0,
+        hoverProgress: 0, // 0..1
+        lockedBtn: null, // prevents repeated firing while staying on same button
+        inToolbarZone: false,
+      };
+
+      // MediaPipe Hands skeleton connections
+      const HAND_CONNECTIONS = [
+        [0, 1], [1, 2], [2, 3], [3, 4],       // Thumb
+        [0, 5], [5, 6], [6, 7], [7, 8],       // Index
+        [5, 9], [9, 10], [10, 11], [11, 12],  // Middle
+        [9, 13], [13, 14], [14, 15], [15, 16],// Ring
+        [13, 17], [17, 18], [18, 19], [19, 20], // Pinky
+        [0, 17]                                // Palm base
+      ];
+
+      /* =====================================================================
+         3. Dwell Progress SVG Ring Builder (per toolbar button)
+         ===================================================================== */
+      const btnRingMap = new Map();
+
+      function attachDwellRing(btn) {
+        const isRound = btn.classList.contains("color-btn") || btn.classList.contains("size-btn");
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNS, "svg");
+        svg.classList.add("dwell-ring");
+
+        const rect = btn.getBoundingClientRect();
+        const w = Math.max(rect.width + 10, 1);
+        const h = Math.max(rect.height + 10, 1);
+        svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+        svg.style.opacity = "0";
+
+        let track, progress, totalLength;
+        if (isRound) {
+          const cx = w / 2;
+          const cy = h / 2;
+          const r = Math.min(w, h) / 2 - 2.5;
+          totalLength = 2 * Math.PI * r;
+
+          track = document.createElementNS(svgNS, "circle");
+          track.setAttribute("cx", cx);
+          track.setAttribute("cy", cy);
+          track.setAttribute("r", r);
+
+          progress = document.createElementNS(svgNS, "circle");
+          progress.setAttribute("cx", cx);
+          progress.setAttribute("cy", cy);
+          progress.setAttribute("r", r);
+          progress.setAttribute("transform", `rotate(-90 ${cx} ${cy})`);
+        } else {
+          const rx = 18;
+          track = document.createElementNS(svgNS, "rect");
+          track.setAttribute("x", 2.5);
+          track.setAttribute("y", 2.5);
+          track.setAttribute("width", Math.max(w - 5, 1));
+          track.setAttribute("height", Math.max(h - 5, 1));
+          track.setAttribute("rx", rx);
+          track.setAttribute("ry", rx);
+
+          progress = document.createElementNS(svgNS, "rect");
+          progress.setAttribute("x", 2.5);
+          progress.setAttribute("y", 2.5);
+          progress.setAttribute("width", Math.max(w - 5, 1));
+          progress.setAttribute("height", Math.max(h - 5, 1));
+          progress.setAttribute("rx", rx);
+          progress.setAttribute("ry", rx);
+
+          // Approximate rounded rect perimeter
+          const rw = Math.max(w - 5, 1);
+          const rh = Math.max(h - 5, 1);
+          const r = Math.min(rx, rw / 2, rh / 2);
+          totalLength = 2 * (rw + rh - 4 * r) + 2 * Math.PI * r;
+        }
+
+        track.classList.add("dwell-ring-track");
+        progress.classList.add("dwell-ring-progress");
+        progress.style.strokeDasharray = `${totalLength}`;
+        progress.style.strokeDashoffset = `${totalLength}`;
+
+        svg.appendChild(track);
+        svg.appendChild(progress);
+        btn.appendChild(svg);
+
+        btnRingMap.set(btn, { svg, track, progress, totalLength, isRound });
+      }
+
+      function rebuildDwellRings() {
+        btnRingMap.forEach((info) => {
+          if (info.svg && info.svg.parentNode) {
+            info.svg.parentNode.removeChild(info.svg);
+          }
+        });
+        btnRingMap.clear();
+        airButtons.forEach(attachDwellRing);
+      }
+
+      function setButtonRingProgress(btn, ratio) {
+        const info = btnRingMap.get(btn);
+        if (!info) return;
+        const clamped = Math.max(0, Math.min(1, ratio));
+        info.svg.style.opacity = clamped > 0 ? "1" : "0";
+        info.progress.style.strokeDashoffset = `${info.totalLength * (1 - clamped)}`;
+      }
+
+      /* =====================================================================
+         4. Responsive Dual Canvas Sizing (Preserves Drawings on Resize)
+         ===================================================================== */
+      function computeVideoCoverRect() {
+        const W = state.viewW;
+        const H = state.viewH;
+        const vw = videoEl.videoWidth || 1280;
+        const vh = videoEl.videoHeight || 720;
+        const videoAspect = vw / vh;
+        const viewAspect = W / H;
+
+        let drawW, drawH, offsetX, offsetY;
+        if (videoAspect > viewAspect) {
+          drawH = H;
+          drawW = H * videoAspect;
+          offsetX = (W - drawW) / 2;
+          offsetY = 0;
+        } else {
+          drawW = W;
+          drawH = W / videoAspect;
+          offsetX = 0;
+          offsetY = (H - drawH) / 2;
+        }
+        state.videoRect = { offsetX, offsetY, drawW, drawH };
+      }
+
+      function resizeCanvases(preserveDrawing = true) {
+        const newW = window.innerWidth;
+        const newH = window.innerHeight;
+        const newDpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        // Save existing drawing canvas before resizing
+        let snapshot = null;
+        if (preserveDrawing && drawCanvas.width > 0 && drawCanvas.height > 0) {
+          snapshot = document.createElement("canvas");
+          snapshot.width = drawCanvas.width;
+          snapshot.height = drawCanvas.height;
+          snapshot.getContext("2d").drawImage(drawCanvas, 0, 0);
+        }
+
+        state.viewW = newW;
+        state.viewH = newH;
+        state.dpr = newDpr;
+
+        [uiCanvas, drawCanvas].forEach((canvas) => {
+          canvas.width = Math.round(newW * newDpr);
+          canvas.height = Math.round(newH * newDpr);
+          canvas.style.width = `${newW}px`;
+          canvas.style.height = `${newH}px`;
+        });
+
+        uiCtx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
+        drawCtx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
+
+        if (snapshot) {
+          drawCtx.drawImage(snapshot, 0, 0, snapshot.width, snapshot.height, 0, 0, newW, newH);
+        }
+
+        computeVideoCoverRect();
+        rebuildDwellRings();
+      }
+
+      let resizeTimer = null;
+      window.addEventListener("resize", () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => resizeCanvases(true), 80);
+      });
+
+      /* =====================================================================
+         5. Coordinate Mapping (Mirrored Video -> Exact Screen clientX/clientY)
+         ===================================================================== */
+      function landmarkToScreen(lm) {
+        const { offsetX, offsetY, drawW, drawH } = state.videoRect;
+        // Video is drawn mirrored horizontally around x = viewW / 2
+        const x = state.viewW - (offsetX + lm.x * drawW);
+        const y = offsetY + lm.y * drawH;
+        return { x, y };
+      }
+
+      function dist2D(a, b, aspect = 1) {
+        const dx = (a.x - b.x) * aspect;
+        const dy = a.y - b.y;
+        return Math.hypot(dx, dy);
+      }
+
+      function emaSmooth(prev, next, alpha) {
+        if (!prev) return { x: next.x, y: next.y };
+        return {
+          x: prev.x + alpha * (next.x - prev.x),
+          y: prev.y + alpha * (next.y - prev.y),
+        };
+      }
+
+      /* =====================================================================
+         6. Gesture Classification (Pen / Eraser / Standby)
+         ===================================================================== */
+      function classifyGesture(landmarks) {
+        const vw = videoEl.videoWidth || 1280;
+        const vh = videoEl.videoHeight || 720;
+        const aspect = vw / vh;
+
+        const wrist = landmarks[0];
+        const middleMcp = landmarks[9];
+        const palmSize = Math.max(dist2D(wrist, middleMcp, aspect), 0.001);
+
+        // Helper: rotation-resilient extended / folded check
+        const isExtended = (tipIdx, pipIdx, mcpIdx) => {
+          const tip = landmarks[tipIdx];
+          const pip = landmarks[pipIdx];
+          const mcp = landmarks[mcpIdx];
+          const dTipWrist = dist2D(tip, wrist, aspect);
+          const dPipWrist = dist2D(pip, wrist, aspect);
+          const dMcpWrist = dist2D(mcp, wrist, aspect);
+          return dTipWrist > dPipWrist * 1.1 && dTipWrist > dMcpWrist * 1.25;
+        };
+
+        const isFolded = (tipIdx, pipIdx) => {
+          const tip = landmarks[tipIdx];
+          const pip = landmarks[pipIdx];
+          const dTipWrist = dist2D(tip, wrist, aspect);
+          const dPipWrist = dist2D(pip, wrist, aspect);
+          return dTipWrist < dPipWrist * 1.08;
+        };
+
+        const indexExt = isExtended(8, 6, 5);
+        const middleExt = isExtended(12, 10, 9);
+        const ringFolded = isFolded(16, 14);
+        const pinkyFolded = isFolded(20, 18);
+
+        // Distance between index tip (8) and middle tip (12), scaled by palm size
+        const indexMiddleDist = dist2D(landmarks[8], landmarks[12], aspect) / palmSize;
+
+        // 1) Eraser mode: index + middle both extended and held close together, ring & pinky folded
+        if (indexExt && middleExt && ringFolded && pinkyFolded && indexMiddleDist < PINCH_THRESHOLD) {
+          return "eraser";
+        }
+
+        // 2) Pen mode: index only extended, middle/ring/pinky folded
+        if (indexExt && !middleExt && isFolded(12, 10) && ringFolded && pinkyFolded) {
+          return "pen";
+        }
+
+        // 3) Standby mode: fist, open palm, V-sign, etc.
+        return "idle";
+      }
+
+      function updateStableGesture(rawGesture) {
+        state.gestureRaw = rawGesture;
+        if (rawGesture === state.gestureCandidate) {
+          state.gestureFrames++;
+        } else {
+          state.gestureCandidate = rawGesture;
+          state.gestureFrames = 1;
+        }
+        return state.gestureFrames >= GESTURE_STABLE_FRAMES ? state.gestureCandidate : state.mode === "hover" ? "idle" : state.mode;
+      }
+
+      /* =====================================================================
+         7. Toolbar Actions & Air-Touch Dwell Selection
+         ===================================================================== */
+      let toastTimer = null;
+      function showToast(msg, duration = 1500) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("is-visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), duration);
+      }
+
+      function updateStatusUI() {
+        statusBadge.dataset.mode = state.mode;
+        const modeLabels = {
+          pen: "펜 모드",
+          eraser: "지우개 모드",
+          idle: "대기 모드",
+          hover: "버튼 선택 중",
+        };
+        statusModeText.textContent = modeLabels[state.mode] || "대기 모드";
+        statusColorChip.style.background = state.color;
+        statusBrushText.textContent = `${state.colorName} · ${state.lineWidth}px`;
+      }
+
+      function triggerButtonPop(btn) {
+        btn.classList.remove("is-triggered");
+        // Force reflow to restart pop animation
+        void btn.offsetWidth;
+        btn.classList.add("is-triggered");
+        setTimeout(() => btn.classList.remove("is-triggered"), 400);
+      }
+
+      function executeButtonAction(btn) {
+        const action = btn.dataset.action;
+        triggerButtonPop(btn);
+
+        if (action === "color") {
+          state.color = btn.dataset.color;
+          state.colorName = btn.dataset.name;
+          colorButtons.forEach((b) => b.classList.toggle("is-active", b === btn));
+          showToast(`색상: ${state.colorName}`);
+        } else if (action === "size") {
+          state.lineWidth = Number(btn.dataset.size);
+          sizeButtons.forEach((b) => b.classList.toggle("is-active", b === btn));
+          showToast(`굵기: ${btn.dataset.name} (${state.lineWidth}px)`);
+        } else if (action === "clear") {
+          drawCtx.clearRect(0, 0, state.viewW, state.viewH);
+          resetStrokeState();
+          showToast("화면을 모두 지웠습니다");
+        } else if (action === "skeleton") {
+          state.showSkeleton = !state.showSkeleton;
+          skeletonBtn.classList.toggle("is-on", state.showSkeleton);
+          skeletonLabel.textContent = state.showSkeleton ? "손 뼈대 ON" : "손 뼈대 OFF";
+          showToast(state.showSkeleton ? "손 뼈대 표시 ON" : "손 뼈대 표시 OFF");
+        } else if (action === "save") {
+          saveDrawingAsPNG();
+        }
+
+        updateStatusUI();
+      }
+
+      function saveDrawingAsPNG() {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const filename = `air-canvas-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
+
+        const link = document.createElement("a");
+        link.download = filename;
+        link.href = drawCanvas.toDataURL("image/png");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        showToast("PNG 파일로 저장되었습니다");
+      }
+
+      // Mouse / touch click support for all toolbar buttons
+      airButtons.forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          executeButtonAction(btn);
+        });
+      });
+
+      function isPointInToolbarZone(x, y) {
+        const rect = toolbarEl.getBoundingClientRect();
+        return (
+          x >= rect.left - 12 &&
+          x <= rect.right + 12 &&
+          y >= rect.top - 12 &&
+          y <= rect.bottom + TOOLBAR_SAFE_MARGIN
+        );
+      }
+
+      function findButtonAtPoint(x, y) {
+        for (const btn of airButtons) {
+          const r = btn.getBoundingClientRect();
+          if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+            return btn;
+          }
+        }
+        return null;
+      }
+
+      function clearHoverVisuals() {
+        if (state.hoveredBtn) {
+          state.hoveredBtn.classList.remove("is-hovering");
+          setButtonRingProgress(state.hoveredBtn, 0);
+        }
+        state.hoveredBtn = null;
+        state.hoverStartTime = 0;
+        state.hoverProgress = 0;
+      }
+
+      function processToolbarHover(x, y, now) {
+        state.inToolbarZone = isPointInToolbarZone(x, y);
+        toolbarEl.classList.toggle("is-paused", state.inToolbarZone);
+
+        const targetBtn = findButtonAtPoint(x, y);
+
+        // If user moved away from locked button, unlock it so it can be re-triggered later
+        if (state.lockedBtn && targetBtn !== state.lockedBtn) {
+          state.lockedBtn = null;
+        }
+
+        if (!targetBtn) {
+          clearHoverVisuals();
+          return false;
+        }
+
+        // Entering a new button
+        if (targetBtn !== state.hoveredBtn) {
+          clearHoverVisuals();
+          state.hoveredBtn = targetBtn;
+          state.hoveredBtn.classList.add("is-hovering");
+          state.hoverStartTime = now;
+          state.hoverProgress = 0;
+        }
+
+        // Already executed on this dwell — wait until finger leaves button
+        if (state.lockedBtn === targetBtn) {
+          setButtonRingProgress(targetBtn, 0);
+          state.hoverProgress = 0;
+          return true;
+        }
+
+        const dwellMs = Number(targetBtn.dataset.dwell) || 500;
+        const elapsed = now - state.hoverStartTime;
+        const progress = Math.min(elapsed / dwellMs, 1);
+        state.hoverProgress = progress;
+        setButtonRingProgress(targetBtn, progress);
+
+        if (progress >= 1) {
+          executeButtonAction(targetBtn);
+          state.lockedBtn = targetBtn;
+          setButtonRingProgress(targetBtn, 0);
+          state.hoverProgress = 0;
+        }
+
+        return true;
+      }
+
+      /* =====================================================================
+         8. Smooth Drawing & Erasing Engine (Quadratic Curves + Destination-Out)
+         ===================================================================== */
+      function resetStrokeState() {
+        state.isDrawing = false;
+        state.lastStrokePt = null;
+        state.lastMidPt = null;
+        state.isErasing = false;
+        state.lastErasePt = null;
+      }
+
+      function drawSmoothLine(pt) {
+        drawCtx.save();
+        drawCtx.globalCompositeOperation = "source-over";
+        drawCtx.strokeStyle = state.color;
+        drawCtx.fillStyle = state.color;
+        drawCtx.lineWidth = state.lineWidth;
+        drawCtx.lineCap = "round";
+        drawCtx.lineJoin = "round";
+
+        if (!state.isDrawing || !state.lastStrokePt) {
+          // First point of stroke: place a round dot so quick taps appear
+          drawCtx.beginPath();
+          drawCtx.arc(pt.x, pt.y, state.lineWidth / 2, 0, Math.PI * 2);
+          drawCtx.fill();
+
+          state.isDrawing = true;
+          state.lastStrokePt = { x: pt.x, y: pt.y };
+          state.lastMidPt = { x: pt.x, y: pt.y };
+        } else {
+          const midPt = {
+            x: (state.lastStrokePt.x + pt.x) / 2,
+            y: (state.lastStrokePt.y + pt.y) / 2,
+          };
+          drawCtx.beginPath();
+          drawCtx.moveTo(state.lastMidPt.x, state.lastMidPt.y);
+          drawCtx.quadraticCurveTo(state.lastStrokePt.x, state.lastStrokePt.y, midPt.x, midPt.y);
+          drawCtx.stroke();
+
+          state.lastStrokePt = { x: pt.x, y: pt.y };
+          state.lastMidPt = midPt;
+        }
+
+        drawCtx.restore();
+      }
+
+      function eraseAt(pt) {
+        drawCtx.save();
+        drawCtx.globalCompositeOperation = "destination-out";
+        drawCtx.fillStyle = "rgba(0,0,0,1)";
+        drawCtx.strokeStyle = "rgba(0,0,0,1)";
+        drawCtx.lineWidth = ERASER_RADIUS * 2;
+        drawCtx.lineCap = "round";
+        drawCtx.lineJoin = "round";
+
+        if (!state.isErasing || !state.lastErasePt) {
+          drawCtx.beginPath();
+          drawCtx.arc(pt.x, pt.y, ERASER_RADIUS, 0, Math.PI * 2);
+          drawCtx.fill();
+          state.isErasing = true;
+        } else {
+          drawCtx.beginPath();
+          drawCtx.moveTo(state.lastErasePt.x, state.lastErasePt.y);
+          drawCtx.lineTo(pt.x, pt.y);
+          drawCtx.stroke();
+        }
+        state.lastErasePt = { x: pt.x, y: pt.y };
+        drawCtx.restore();
+      }
+
+      /* =====================================================================
+         9. Background/UI Canvas Rendering (Webcam, Skeleton, Cursor, Gauge)
+         ===================================================================== */
+      function renderMirroredWebcam() {
+        const W = state.viewW;
+        const H = state.viewH;
+        const { offsetX, offsetY, drawW, drawH } = state.videoRect;
+
+        uiCtx.clearRect(0, 0, W, H);
+        if (videoEl.readyState >= 2) {
+          uiCtx.save();
+          uiCtx.translate(W, 0);
+          uiCtx.scale(-1, 1);
+          uiCtx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
+          uiCtx.restore();
+        } else {
+          uiCtx.fillStyle = "#0b1120";
+          uiCtx.fillRect(0, 0, W, H);
+        }
+      }
+
+      function renderHandSkeleton(landmarks) {
+        const pts = landmarks.map(landmarkToScreen);
+
+        uiCtx.save();
+        // Connections
+        uiCtx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+        uiCtx.lineWidth = 2.5;
+        uiCtx.lineCap = "round";
+        uiCtx.beginPath();
+        for (const [a, b] of HAND_CONNECTIONS) {
+          uiCtx.moveTo(pts[a].x, pts[a].y);
+          uiCtx.lineTo(pts[b].x, pts[b].y);
+        }
+        uiCtx.stroke();
+
+        // Joint nodes
+        for (let i = 0; i < pts.length; i++) {
+          const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
+          uiCtx.beginPath();
+          uiCtx.arc(pts[i].x, pts[i].y, isTip ? 5.5 : 3.5, 0, Math.PI * 2);
+          uiCtx.fillStyle = i === 8 ? "#22d3ee" : isTip ? "#ffffff" : "rgba(186, 230, 253, 0.9)";
+          uiCtx.fill();
+          if (isTip) {
+            uiCtx.strokeStyle = "rgba(15, 23, 42, 0.65)";
+            uiCtx.lineWidth = 1.5;
+            uiCtx.stroke();
+          }
+        }
+        uiCtx.restore();
+      }
+
+      function renderCursorAndGauge() {
+        const indexPt = state.smoothIndex;
+        const eraserPt = state.smoothEraser;
+
+        if (state.mode === "eraser" && eraserPt) {
+          uiCtx.save();
+          // Soft translucent white fill & crisp border
+          uiCtx.beginPath();
+          uiCtx.arc(eraserPt.x, eraserPt.y, ERASER_RADIUS, 0, Math.PI * 2);
+          uiCtx.fillStyle = "rgba(255, 255, 255, 0.16)";
+          uiCtx.fill();
+          uiCtx.lineWidth = 2.5;
+          uiCtx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+          uiCtx.stroke();
+
+          // Center crosshair dot
+          uiCtx.beginPath();
+          uiCtx.arc(eraserPt.x, eraserPt.y, 4, 0, Math.PI * 2);
+          uiCtx.fillStyle = "rgba(255, 255, 255, 0.92)";
+          uiCtx.fill();
+          uiCtx.restore();
+          return;
+        }
+
+        if (!indexPt) return;
+
+        if (state.mode === "hover" || state.inToolbarZone) {
+          // Hover pointer with circular dwell progress gauge (0% -> 100%)
+          const r = 20;
+          uiCtx.save();
+          // Outer track
+          uiCtx.beginPath();
+          uiCtx.arc(indexPt.x, indexPt.y, r, 0, Math.PI * 2);
+          uiCtx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+          uiCtx.lineWidth = 4;
+          uiCtx.stroke();
+
+          // Progress arc
+          if (state.hoverProgress > 0) {
+            const isDanger = state.hoveredBtn && state.hoveredBtn.classList.contains("btn-danger");
+            uiCtx.beginPath();
+            uiCtx.arc(
+              indexPt.x,
+              indexPt.y,
+              r,
+              -Math.PI / 2,
+              -Math.PI / 2 + Math.PI * 2 * state.hoverProgress
+            );
+            uiCtx.strokeStyle = isDanger ? "#fb7185" : "#22d3ee";
+            uiCtx.lineWidth = 4.5;
+            uiCtx.lineCap = "round";
+            uiCtx.stroke();
+          }
+
+          // Center dot
+          uiCtx.beginPath();
+          uiCtx.arc(indexPt.x, indexPt.y, 6, 0, Math.PI * 2);
+          uiCtx.fillStyle = "#ffffff";
+          uiCtx.fill();
+          uiCtx.strokeStyle = "rgba(15, 23, 42, 0.6)";
+          uiCtx.lineWidth = 1.5;
+          uiCtx.stroke();
+          uiCtx.restore();
+          return;
+        }
+
+        if (state.mode === "pen") {
+          const radius = Math.max(state.lineWidth / 2, 4);
+          uiCtx.save();
+          // Contrasting outer ring
+          uiCtx.beginPath();
+          uiCtx.arc(indexPt.x, indexPt.y, radius + 3, 0, Math.PI * 2);
+          uiCtx.strokeStyle = state.color === "#FFFFFF" ? "rgba(15, 23, 42, 0.78)" : "rgba(255, 255, 255, 0.88)";
+          uiCtx.lineWidth = 2.5;
+          uiCtx.stroke();
+
+          // Filled pen tip dot
+          uiCtx.beginPath();
+          uiCtx.arc(indexPt.x, indexPt.y, radius, 0, Math.PI * 2);
+          uiCtx.fillStyle = state.color;
+          uiCtx.fill();
+          uiCtx.restore();
+          return;
+        }
+
+        // Standby cursor (subtle translucent ring)
+        uiCtx.save();
+        uiCtx.beginPath();
+        uiCtx.arc(indexPt.x, indexPt.y, 10, 0, Math.PI * 2);
+        uiCtx.strokeStyle = "rgba(255, 255, 255, 0.75)";
+        uiCtx.lineWidth = 2;
+        uiCtx.stroke();
+        uiCtx.beginPath();
+        uiCtx.arc(indexPt.x, indexPt.y, 3, 0, Math.PI * 2);
+        uiCtx.fillStyle = "rgba(255, 255, 255, 0.85)";
+        uiCtx.fill();
+        uiCtx.restore();
+      }
+
+      /* =====================================================================
+         10. MediaPipe Hands Callback & Main Frame Loop
+         ===================================================================== */
+      function onHandResults(results) {
+        const now = performance.now();
+        const handsList = results.multiHandLandmarks;
+
+        if (!handsList || handsList.length === 0) {
+          state.landmarks = null;
+          state.smoothIndex = null;
+          state.smoothEraser = null;
+          state.inToolbarZone = false;
+          toolbarEl.classList.remove("is-paused");
+          clearHoverVisuals();
+          state.lockedBtn = null;
+          resetStrokeState();
+          state.mode = "idle";
+          updateStatusUI();
+          return;
+        }
+
+        const landmarks = handsList[0];
+        state.landmarks = landmarks;
+
+        // Mapped mirrored coordinates
+        const rawIndex = landmarkToScreen(landmarks[8]);
+        const rawMiddle = landmarkToScreen(landmarks[12]);
+        const rawEraserMid = {
+          x: (rawIndex.x + rawMiddle.x) / 2,
+          y: (rawIndex.y + rawMiddle.y) / 2,
+        };
+
+        // Classify gesture with simple stability debounce
+        const rawGesture = classifyGesture(landmarks);
+        const stableGesture = updateStableGesture(rawGesture);
+
+        // Smooth index tip
+        const alpha = stableGesture === "pen" ? EMA_ALPHA_DRAW : EMA_ALPHA_CURSOR;
+        state.smoothIndex = emaSmooth(state.smoothIndex, rawIndex, alpha);
+        state.smoothEraser = emaSmooth(state.smoothEraser, rawEraserMid, EMA_ALPHA_DRAW);
+
+        // Air-touch toolbar hover detection (works in ANY gesture mode, including standby)
+        const isOverButton = processToolbarHover(state.smoothIndex.x, state.smoothIndex.y, now);
+
+        // Safety: pause drawing & erasing whenever index tip is inside top toolbar zone
+        if (state.inToolbarZone || isOverButton) {
+          resetStrokeState();
+          state.mode = isOverButton ? "hover" : "idle";
+          updateStatusUI();
+          return;
+        }
+
+        // Handle active gesture outside toolbar zone
+        if (stableGesture === "pen") {
+          state.isErasing = false;
+          state.lastErasePt = null;
+          state.mode = "pen";
+          drawSmoothLine(state.smoothIndex);
+        } else if (stableGesture === "eraser") {
+          state.isDrawing = false;
+          state.lastStrokePt = null;
+          state.lastMidPt = null;
+          state.mode = "eraser";
+          eraseAt(state.smoothEraser);
+        } else {
+          resetStrokeState();
+          state.mode = "idle";
+        }
+
+        updateStatusUI();
+      }
+
+      function renderLoop() {
+        if (!state.running) return;
+
+        // Always render mirrored webcam frame smoothly
+        renderMirroredWebcam();
+
+        // Render hand skeleton if enabled and hand present
+        if (state.showSkeleton && state.landmarks) {
+          renderHandSkeleton(state.landmarks);
+        }
+
+        // Render cursor / eraser ring / hover progress gauge
+        if (state.landmarks) {
+          renderCursorAndGauge();
+        }
+
+        // Send video frame to MediaPipe Hands when ready
+        if (hands && !state.processing && videoEl.readyState >= 2) {
+          state.processing = true;
+          hands
+            .send({ image: videoEl })
+            .catch(() => {})
+            .finally(() => {
+              state.processing = false;
+            });
+        }
+
+        requestAnimationFrame(renderLoop);
+      }
+
+      /* =====================================================================
+         11. Initialization (Webcam + MediaPipe Hands)
+         ===================================================================== */
+      let hands = null;
+
+      async function startApp() {
+        startBtn.disabled = true;
+        overlayStatus.classList.remove("is-error");
+        overlayStatus.textContent = "카메라 권한을 확인하는 중...";
+
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error("이 브라우저에서는 웹캠(getUserMedia)을 지원하지 않습니다.");
+          }
+
+          if (typeof Hands === "undefined") {
+            throw new Error("MediaPipe Hands 라이브러리를 불러오지 못했습니다. 네트워크 연결을 확인해 주세요.");
+          }
+
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: "user",
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+
+          videoEl.srcObject = stream;
+          await new Promise((resolve) => {
+            videoEl.onloadedmetadata = () => {
+              videoEl.play().then(resolve).catch(resolve);
+            };
+          });
+
+          overlayStatus.textContent = "손 인식 모델을 초기화하는 중...";
+
+          hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`,
+          });
+
+          hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.6,
+          });
+
+          hands.onResults(onHandResults);
+
+          resizeCanvases(false);
+          updateStatusUI();
+          state.running = true;
+
+          overlayEl.classList.add("is-hidden");
+          showToast("준비 완료! 검지를 들어 그려 보세요", 2000);
+          requestAnimationFrame(renderLoop);
+        } catch (err) {
+          console.error(err);
+          overlayStatus.classList.add("is-error");
+          overlayStatus.textContent = err && err.name === "NotAllowedError"
+            ? "카메라 권한이 거부되었습니다. 브라우저 설정에서 카메라를 허용한 뒤 다시 시도해 주세요."
+            : err.message || "초기화 중 오류가 발생했습니다.";
+          startBtn.disabled = false;
+          startBtn.textContent = "다시 시도하기";
+        }
+      }
+
+      startBtn.addEventListener("click", startApp);
+
+      // Initial sizing so toolbar SVG rings & layout are ready immediately
+      resizeCanvases(false);
+      updateStatusUI();
+    })();
+  </script>
+</body>
+</html>
