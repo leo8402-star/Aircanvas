@@ -262,6 +262,12 @@
       border-color: rgba(56, 189, 248, 0.88);
     }
 
+    .action-btn.btn-eraser.is-on {
+      background: rgba(245, 158, 11, 0.28);
+      border-color: rgba(251, 191, 36, 0.92);
+      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
+    }
+
     .action-btn.btn-guide.is-on {
       background: rgba(251, 191, 36, 0.2);
       border-color: rgba(251, 191, 36, 0.78);
@@ -666,6 +672,15 @@
           <span>직선/밑줄</span>
         </button>
 
+        <button type="button" class="air-btn action-btn btn-eraser" id="btn-eraser" data-action="eraser" data-dwell="500" title="지우개 모드 ON/OFF (단축키 E)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+            <path d="M22 21H7" />
+            <path d="m5 11 9 9" />
+          </svg>
+          <span>지우개</span>
+        </button>
+
         <button type="button" class="air-btn action-btn" id="btn-undo" data-action="undo" data-dwell="500" title="마지막 획 되돌리기 (Ctrl+Z)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 14L4 9l5-5" />
@@ -737,7 +752,7 @@
     <span>·</span>
     <span><strong>총 모양(검지+엄지)</strong> 펜 떼기</span>
     <span>·</span>
-    <span><strong>검지+중지 붙임</strong> 지우개</span>
+    <span><strong>E / 상단 버튼</strong> 지우개</span>
     <span>·</span>
     <span><strong>Space</strong> 누르는 동안 그리기</span>
   </div>
@@ -756,7 +771,7 @@
         </svg>
       </div>
       <h1>에어 캔버스 Pro</h1>
-      <p>속도 적응형 필터(One Euro Filter)와 자동 직선·수평 밑줄 보정,<br />총 모양 펜 떼기 제스처를 지원합니다.</p>
+      <p>속도 적응형 필터(One Euro Filter)와 자동 직선·수평 밑줄 보정,<br />끊김 방지 버퍼·총 모양 펜 떼기 제스처를 지원합니다.</p>
 
       <div class="guide-list">
         <div class="guide-item">
@@ -768,8 +783,8 @@
           <div><strong>총 모양 (펜 떼기 / 이동)</strong><br /><span>검지를 편 상태에서 <strong>엄지를 펴 총 모양</strong>을 만들면 선이 그려지지 않고 안전하게 이동합니다.</span></div>
         </div>
         <div class="guide-item">
-          <div class="guide-emoji">✌️</div>
-          <div><strong>지우개 모드</strong><br /><span>검지와 중지를 펴고 서로 붙이면 원형으로 지워집니다.</span></div>
+          <div class="guide-emoji">🧽</div>
+          <div><strong>지우개 모드 (오작동 방지)</strong><br /><span>상단 <strong>[지우개]</strong> 버튼(또는 <strong>E 키</strong>)을 켜면 검지가 원형 지우개로 동작합니다.</span></div>
         </div>
         <div class="guide-item">
           <div class="guide-emoji">⌨️</div>
@@ -877,6 +892,7 @@
       const colorButtons = Array.from(document.querySelectorAll(".color-btn"));
       const sizeButtons = Array.from(document.querySelectorAll(".size-btn"));
       const lineBtn = document.getElementById("btn-line");
+      const eraserBtn = document.getElementById("btn-eraser");
       const guideBtn = document.getElementById("btn-guide");
       const skeletonBtn = document.getElementById("btn-skeleton");
       const skeletonLabel = document.getElementById("skeletonLabel");
@@ -897,14 +913,14 @@
          ===================================================================== */
       const ERASER_RADIUS = 38;
       const TOOLBAR_SAFE_MARGIN = 14;
-      const PINCH_ERASER_THRESHOLD = 0.56;
       const HOLD_STRAIGHTEN_MS = 350;     // Hold still for 0.35s to snap freehand -> straight line
       const HOLD_MOVE_RADIUS_PX = 14;     // Allowed drift while holding for straight snap
       const MIN_STRAIGHTEN_LEN_PX = 36;   // Minimum stroke length to qualify for straight snap
       const HORIZONTAL_SNAP_DEG = 8;      // Degrees within horizontal to snap flat underline
       const TAIL_TRIM_POINTS = 2;         // Trim last 2 points when ending stroke via gesture lift
-      const MIN_DRAW_STEP_PX = 6;         // Ignore tiny micro-jitter points while drawing
+      const MIN_DRAW_STEP_PX = 4;         // Keep curves smooth even on small letters
       const STROKE_SMOOTH_PASSES = 2;     // Weighted moving-average passes on commit
+      const PEN_UP_GRACE_MS = 160;        // Grace window so dropped frames / brief flickers don't break lines
 
       const state = {
         color: "#FF3B30",
@@ -913,6 +929,7 @@
         showSkeleton: true,
         showGuide: false,
         lineMode: false,
+        eraserMode: false,
 
         mode: "idle", // "pen" | "eraser" | "idle" | "hover" | "gun"
         rawGesture: "idle",
@@ -923,6 +940,8 @@
 
         running: false,
         processing: false,
+        lostHandAt: 0,
+        gestureDropAt: 0,
 
         viewW: window.innerWidth,
         viewH: window.innerHeight,
@@ -1272,30 +1291,36 @@
           return pipAng < (loose ? 132 : 120);
         };
 
-        const currentlyDrawing = state.isDrawing;
-        const currentlyErasing = state.isErasing;
+        const currentlyActive = state.isDrawing || state.isErasing;
         const currentlyGun = state.mode === "gun";
 
-        const indexExt = isStraight(5, 6, 7, 8, currentlyDrawing || currentlyErasing);
-        const middleExt = isStraight(9, 10, 11, 12, currentlyErasing);
-        const middleCurled = isCurled(9, 10, 12, currentlyDrawing);
-        const ringCurled = isCurled(13, 14, 16, currentlyDrawing || currentlyErasing);
-        const pinkyCurled = isCurled(17, 18, 20, currentlyDrawing || currentlyErasing);
+        const indexExt = isStraight(5, 6, 7, 8, currentlyActive);
+        const indexCurled = isCurled(5, 6, 8, false);
+        const middleExt = isStraight(9, 10, 11, 12, false);
+        const ringExt = isStraight(13, 14, 15, 16, false);
+        const pinkyExt = isStraight(17, 18, 19, 20, false);
 
-        // 3D distance between index tip (8) and middle tip (12) with hysteresis
-        const indexMiddleDist = dist3D(landmarks[8], landmarks[12], aspect) / palmSize;
-        const eraserDistThresh = currentlyErasing ? 0.72 : PINCH_ERASER_THRESHOLD;
+        const middleCurled = isCurled(9, 10, 12, false);
+        const ringCurled = isCurled(13, 14, 16, false);
+        const pinkyCurled = isCurled(17, 18, 20, false);
 
-        // 1) Eraser: index + middle extended and close together, ring & pinky curled
-        if (indexExt && middleExt && ringCurled && pinkyCurled && indexMiddleDist < eraserDistThresh) {
-          return "eraser";
+        // 1) Finger-gun check (index extended + thumb clearly extended) -> ALWAYS pen-up pause
+        if (indexExt && isThumbExtended(landmarks, aspect, palmSize, currentlyGun) && !ringExt && !pinkyExt) {
+          return "gun";
         }
 
-        // 2) Index extended with other 3 fingers curled -> check thumb for GUN (pen-up pause) vs PEN
-        if (indexExt && middleCurled && ringCurled && pinkyCurled) {
-          if (isThumbExtended(landmarks, aspect, palmSize, currentlyGun)) {
-            return "gun"; // Finger gun => DO NOT DRAW
+        // 2) While actively drawing/erasing: stay sticky!
+        // Only drop out on explicit stop gesture (open palm with 3+ fingers straight, OR clearly curled index/fist)
+        if (currentlyActive) {
+          const openPalm = indexExt && middleExt && ringExt && pinkyExt;
+          if (openPalm || indexCurled) {
+            return "idle";
           }
+          return "pen";
+        }
+
+        // 3) Entering pen mode from idle: index straight with other 3 fingers curled
+        if (indexExt && middleCurled && ringCurled && pinkyCurled) {
           return "pen";
         }
 
@@ -1331,11 +1356,15 @@
           state.candidateGesture = raw;
           state.candidateFrames = 1;
         }
-        // Entering "gun" or leaving "pen" reacts fast; entering "pen" requires 2 stable frames
-        const requiredFrames = raw === "gun" ? 1 : raw === "pen" ? 2 : 2;
+        // Require steady frames so 1-frame thumb/finger glitches NEVER chop lines:
+        // - pen: 2 frames to start
+        // - gun: 3 frames to intentionally lift pen
+        // - idle: 4 frames to drop out of drawing
+        const requiredFrames = raw === "pen" ? 2 : raw === "gun" ? 3 : 4;
         if (state.candidateFrames >= requiredFrames) {
           return state.candidateGesture;
         }
+        if (state.isDrawing || state.isErasing) return "pen";
         return state.mode === "hover" ? "idle" : state.mode;
       }
 
@@ -1355,7 +1384,7 @@
         const labels = {
           pen: state.lineMode ? "직선/밑줄 모드" : "펜 모드",
           eraser: "지우개 모드",
-          idle: "대기 모드",
+          idle: state.eraserMode ? "지우개 대기" : "대기 모드",
           gun: "총 모양 (정지)",
           hover: "버튼 선택 중",
         };
@@ -1366,7 +1395,8 @@
         const extras = [];
         if (state.spacePressed) extras.push("Space");
         if (state.clutchActive) extras.push("양손");
-        if (state.lineMode) extras.push("직선");
+        if (state.eraserMode) extras.push("지우개");
+        if (state.lineMode && !state.eraserMode) extras.push("직선");
         statusExtra.textContent = extras.join(" · ");
       }
 
@@ -1384,6 +1414,8 @@
         if (action === "color") {
           state.color = btn.dataset.color;
           state.colorName = btn.dataset.name;
+          state.eraserMode = false;
+          eraserBtn.classList.remove("is-on");
           colorButtons.forEach((b) => b.classList.toggle("is-active", b === btn));
           showToast(`색상: ${state.colorName}`);
         } else if (action === "size") {
@@ -1392,8 +1424,17 @@
           showToast(`굵기: ${btn.dataset.name} (${state.lineWidth}px)`);
         } else if (action === "line") {
           state.lineMode = !state.lineMode;
+          if (state.lineMode) {
+            state.eraserMode = false;
+            eraserBtn.classList.remove("is-on");
+          }
           lineBtn.classList.toggle("is-on", state.lineMode);
           showToast(state.lineMode ? "직선/밑줄 모드 ON" : "자유 그리기 모드");
+        } else if (action === "eraser") {
+          commitActiveStroke(false);
+          state.eraserMode = !state.eraserMode;
+          eraserBtn.classList.toggle("is-on", state.eraserMode);
+          showToast(state.eraserMode ? "지우개 모드 ON (E)" : "펜 모드로 복귀");
         } else if (action === "undo") {
           if (state.strokes.length > 0) {
             state.strokes.pop();
@@ -1446,12 +1487,15 @@
         });
       });
 
-      // Keyboard shortcuts: Space (hold to draw), Ctrl/Cmd+Z (undo)
+      // Keyboard shortcuts: Space (hold to draw), E (toggle eraser), Ctrl/Cmd+Z (undo)
       window.addEventListener("keydown", (e) => {
         if (e.code === "Space" && !e.repeat && state.running) {
           e.preventDefault();
           state.spacePressed = true;
           updateStatusUI();
+        } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "e" && !e.repeat) {
+          e.preventDefault();
+          executeButtonAction(eraserBtn);
         } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
           e.preventDefault();
           executeButtonAction(document.getElementById("btn-undo"));
@@ -1917,7 +1961,16 @@
         const handsList = results.multiHandLandmarks;
 
         if (!handsList || handsList.length === 0) {
+          // Grace period: don't immediately chop an active line on 1-3 dropped webcam frames
+          if (state.isDrawing || state.isErasing) {
+            if (state.lostHandAt === 0) state.lostHandAt = now;
+            if (now - state.lostHandAt < PEN_UP_GRACE_MS) {
+              return;
+            }
+          }
           commitActiveStroke(true);
+          state.lostHandAt = 0;
+          state.gestureDropAt = 0;
           state.primaryLandmarks = null;
           state.clutchLandmarks = null;
           state.clutchActive = false;
@@ -1933,6 +1986,9 @@
           updateStatusUI();
           return;
         }
+
+        // Hand is visible -> reset lost-hand grace timer
+        state.lostHandAt = 0;
 
         // If 2 hands detected: assign the rightmost hand (mirrored screen X larger) as primary drawing hand,
         // and the other hand as the optional pen-clutch switch!
@@ -1955,47 +2011,61 @@
         state.clutchActive = clutch ? isClutchHandActive(clutch) : false;
 
         const rawIndex = landmarkToScreen(primary[8]);
-        const rawMiddle = landmarkToScreen(primary[12]);
-        const rawEraserMid = {
-          x: (rawIndex.x + rawMiddle.x) / 2,
-          y: (rawIndex.y + rawMiddle.y) / 2,
-        };
-
-        // One Euro adaptive smoothing
         state.smoothIndex = state.indexFilter.filter(rawIndex, now);
-        state.smoothEraser = state.eraserFilter.filter(rawEraserMid, now);
+        state.smoothEraser = state.smoothIndex;
 
         // Air-touch toolbar hover detection (works in all hand poses)
         const isOverButton = processToolbarHover(state.smoothIndex.x, state.smoothIndex.y, now);
         if (state.inToolbarZone || isOverButton) {
           commitActiveStroke(false);
+          state.gestureDropAt = 0;
           state.mode = isOverButton ? "hover" : "idle";
           updateStatusUI();
           return;
         }
 
-        // Gesture classification
+        // Gesture classification (no error-prone auto-pinch eraser)
         const rawGesture = classifyPrimaryGesture(primary);
         let gesture = stabilizeGesture(rawGesture);
 
-        // Spacebar OR two-hand clutch forces pen-down cleanly without bending drawing fingers!
-        // (Unless explicitly showing finger-gun pose without Spacebar)
-        const forcePen = state.spacePressed || (state.clutchActive && gesture !== "eraser");
-        if (forcePen) {
+        // Spacebar OR two-hand clutch forces active tool cleanly without bending drawing fingers!
+        const forceActive = state.spacePressed || state.clutchActive;
+        if (forceActive) {
           gesture = "pen";
         }
 
         if (gesture === "pen") {
-          state.mode = "pen";
-          handlePenPoint(state.smoothIndex, now);
-        } else if (gesture === "eraser") {
-          state.mode = "eraser";
-          handleEraserPoint(state.smoothEraser);
+          state.gestureDropAt = 0;
+          if (state.eraserMode) {
+            state.mode = "eraser";
+            handleEraserPoint(state.smoothIndex);
+          } else {
+            state.mode = "pen";
+            handlePenPoint(state.smoothIndex, now);
+          }
         } else if (gesture === "gun") {
+          // Intentional gun-shape pause stops immediately (after 3 stable frames in stabilizeGesture)
           commitActiveStroke(true);
+          state.gestureDropAt = 0;
           state.mode = "gun";
         } else {
+          // Grace buffer on brief "idle" flicker so curves don't break into segments
+          if ((state.isDrawing || state.isErasing)) {
+            if (state.gestureDropAt === 0) state.gestureDropAt = now;
+            if (now - state.gestureDropAt < PEN_UP_GRACE_MS) {
+              if (state.eraserMode) {
+                state.mode = "eraser";
+                handleEraserPoint(state.smoothIndex);
+              } else {
+                state.mode = "pen";
+                handlePenPoint(state.smoothIndex, now);
+              }
+              updateStatusUI();
+              return;
+            }
+          }
           commitActiveStroke(true);
+          state.gestureDropAt = 0;
           state.mode = "idle";
         }
 
