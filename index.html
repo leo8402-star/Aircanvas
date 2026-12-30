@@ -3,32 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>에어 캔버스 — 정밀 필기·밑줄 가상 드로잉</title>
-  <meta name="description" content="One Euro Filter, 자동 수평 밑줄 스냅, 총 모양 정지 제스처, Undo, 양손/스페이스바 클러치를 지원하는 실시간 손 인식 에어 캔버스" />
+  <title>에어 형광펜 — 손 제스처 가상 밑줄·줌</title>
+  <meta name="description" content="양손 42개 랜드마크 실시간 추적, 핀치 줌, 엄지+중지 탭 색상 순환, multiply 블렌딩 형광펜 웹 앱" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <!-- MediaPipe Hands (pinned CDN version for stability) -->
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@500;600;700&display=swap" rel="stylesheet" />
+  <!-- MediaPipe Hands (pinned CDN version) -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
 
   <style>
     :root {
-      --glass-bg: rgba(15, 23, 42, 0.6);
-      --glass-bg-strong: rgba(15, 23, 42, 0.84);
-      --glass-border: rgba(255, 255, 255, 0.18);
-      --glass-highlight: rgba(255, 255, 255, 0.3);
+      --glass-bg: rgba(15, 23, 42, 0.62);
+      --glass-bg-strong: rgba(15, 23, 42, 0.86);
+      --glass-border: rgba(255, 255, 255, 0.2);
       --text-primary: #f8fafc;
-      --text-secondary: rgba(248, 250, 252, 0.74);
-      --accent-pen: #38bdf8;
-      --accent-eraser: #f59e0b;
-      --accent-hover: #22d3ee;
-      --accent-line: #a78bfa;
-      --accent-gun: #fbbf24;
-      --accent-danger: #ef4444;
-      --accent-ok: #34d399;
-      --radius-pill: 999px;
-      --radius-card: 22px;
-      --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.38);
+      --text-secondary: rgba(248, 250, 252, 0.78);
+      --current-color: #FFEB3B;
     }
 
     * {
@@ -49,404 +39,307 @@
       font-family: "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
 
-    #webcam {
-      position: fixed;
-      inset: 0;
-      width: 1px;
-      height: 1px;
-      opacity: 0;
-      pointer-events: none;
-    }
-
-    .stage {
+    /* =====================================================================
+       Zoomable camera stage (video + highlighter canvas + landmarks canvas)
+       All text/UI stays OUTSIDE this mirrored & zoomed layer!
+       ===================================================================== */
+    #cameraStage {
       position: fixed;
       inset: 0;
       width: 100vw;
       height: 100vh;
+      transform-origin: center center;
+      transform: scale(1);
+      will-change: transform;
       overflow: hidden;
-      background: radial-gradient(circle at 50% 35%, #1e293b 0%, #090d16 100%);
+      background: #0b1120;
     }
 
-    canvas.layer {
+    /* Mirrored fullscreen webcam feed */
+    #webcam {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      z-index: 1;
+      display: block;
+    }
+
+    /* Highlighter drawing canvas: multiply blend + 0.45 opacity keeps black text legible! */
+    #drawCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      pointer-events: none;
+      mix-blend-mode: multiply;
+      opacity: 0.45;
+      display: block;
+    }
+
+    /* Hand landmarks (green dots + red bones), cursor & tap progress gauge */
+    #landmarkCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 3;
+      pointer-events: none;
+      display: block;
+    }
+
+    /* =====================================================================
+       Non-mirrored HUD Layer (normal text direction, unscaled by pinch zoom)
+       ===================================================================== */
+    #hud {
       position: fixed;
       inset: 0;
-      width: 100vw;
-      height: 100vh;
-      display: block;
-      pointer-events: none;
-    }
-
-    /* Layer 1: Mirrored webcam video */
-    #videoCanvas {
-      z-index: 1;
-    }
-
-    /* Layer 2: Drawing-only canvas (pure ink, clean transparent PNG export) */
-    #drawCanvas {
-      z-index: 2;
-    }
-
-    /* Layer 3: Topmost UI overlay canvas (guide lines, hand skeleton, live line preview, cursor, dwell ring) */
-    #uiCanvas {
-      z-index: 3;
-    }
-
-    /* Floating top air-touch toolbar */
-    .toolbar-wrap {
-      position: fixed;
-      top: clamp(10px, 1.8vh, 18px);
-      left: 50%;
-      transform: translateX(-50%);
       z-index: 20;
-      max-width: calc(100vw - 20px);
       pointer-events: none;
     }
 
-    #toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-wrap: wrap;
-      gap: clamp(8px, 0.9vw, 13px);
-      padding: clamp(8px, 0.9vw, 12px) clamp(12px, 1.4vw, 18px);
-      background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
-      border-radius: 24px;
-      backdrop-filter: blur(18px) saturate(140%);
-      -webkit-backdrop-filter: blur(18px) saturate(140%);
-      box-shadow: var(--shadow-float);
-      pointer-events: auto;
-      transition: border-color 0.2s ease, background 0.2s ease;
-    }
-
-    #toolbar.is-paused {
-      border-color: rgba(34, 211, 238, 0.55);
-      background: rgba(15, 23, 42, 0.72);
-    }
-
-    .tool-group {
-      display: flex;
-      align-items: center;
-      gap: clamp(6px, 0.75vw, 10px);
-    }
-
-    .tool-divider {
-      width: 1px;
-      height: 32px;
-      background: rgba(255, 255, 255, 0.16);
-      flex-shrink: 0;
-    }
-
-    .air-btn {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border: 2px solid rgba(255, 255, 255, 0.22);
-      background: rgba(255, 255, 255, 0.08);
-      color: var(--text-primary);
-      cursor: pointer;
-      outline: none;
-      transition:
-        transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
-        border-color 0.18s ease,
-        background-color 0.18s ease,
-        box-shadow 0.18s ease;
-      font-family: inherit;
-      font-weight: 600;
-    }
-
-    .air-btn:hover,
-    .air-btn.is-hovering {
-      transform: scale(1.08);
-      background: rgba(255, 255, 255, 0.18);
-      border-color: rgba(255, 255, 255, 0.65);
-    }
-
-    .air-btn.is-active {
-      border-color: #ffffff;
-      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.22), 0 8px 18px rgba(0, 0, 0, 0.35);
-    }
-
-    .air-btn.is-triggered {
-      animation: btnPop 0.34s cubic-bezier(0.2, 1.4, 0.4, 1);
-    }
-
-    @keyframes btnPop {
-      0% { transform: scale(1); }
-      40% { transform: scale(1.22); }
-      100% { transform: scale(1.04); }
-    }
-
-    .color-btn {
-      width: clamp(38px, 3.6vw, 48px);
-      height: clamp(38px, 3.6vw, 48px);
-      border-radius: 50%;
-      padding: 0;
-    }
-
-    .color-swatch {
-      width: 72%;
-      height: 72%;
-      border-radius: 50%;
-      background: var(--swatch-color);
-      box-shadow: inset 0 2px 6px rgba(255, 255, 255, 0.35), 0 2px 8px rgba(0, 0, 0, 0.28);
-      pointer-events: none;
-    }
-
-    .color-btn[data-color="#FFFFFF"] .color-swatch {
-      box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(0, 0, 0, 0.28);
-    }
-
-    .size-btn {
-      width: clamp(42px, 3.9vw, 50px);
-      height: clamp(42px, 3.9vw, 50px);
-      border-radius: 50%;
-    }
-
-    .size-dot {
-      border-radius: 50%;
-      background: #ffffff;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
-      pointer-events: none;
-    }
-
-    .size-label {
+    /* Top-right current highlighter color badge */
+    .color-badge {
       position: absolute;
-      bottom: -15px;
-      font-size: 10px;
-      font-weight: 500;
-      color: var(--text-secondary);
-      white-space: nowrap;
-      pointer-events: none;
-      opacity: 0;
-      transition: opacity 0.15s ease;
-    }
-
-    .size-btn:hover .size-label,
-    .size-btn.is-hovering .size-label,
-    .size-btn.is-active .size-label {
-      opacity: 1;
-    }
-
-    .action-btn {
-      height: clamp(40px, 3.7vw, 48px);
-      padding: 0 clamp(10px, 1.15vw, 15px);
-      border-radius: 14px;
-      font-size: clamp(12px, 0.95vw, 13px);
-      gap: 6px;
-      white-space: nowrap;
-      letter-spacing: -0.01em;
-    }
-
-    .action-btn svg {
-      width: 16px;
-      height: 16px;
-      flex-shrink: 0;
-      pointer-events: none;
-    }
-
-    .action-btn.btn-danger:hover,
-    .action-btn.btn-danger.is-hovering {
-      background: rgba(239, 68, 68, 0.28);
-      border-color: rgba(248, 113, 113, 0.85);
-    }
-
-    .action-btn.btn-toggle.is-on {
-      background: rgba(52, 211, 153, 0.22);
-      border-color: rgba(52, 211, 153, 0.72);
-    }
-
-    .action-btn.btn-line.is-on {
-      background: rgba(56, 189, 248, 0.26);
-      border-color: rgba(56, 189, 248, 0.88);
-    }
-
-    .action-btn.btn-eraser.is-on {
-      background: rgba(245, 158, 11, 0.28);
-      border-color: rgba(251, 191, 36, 0.92);
-      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
-    }
-
-    .action-btn.btn-highlighter.is-on {
-      background: rgba(255, 214, 10, 0.26);
-      border-color: rgba(255, 214, 10, 0.92);
-      color: #fef08a;
-      box-shadow: 0 0 0 2px rgba(255, 214, 10, 0.22);
-    }
-
-    .action-btn.btn-guide.is-on {
-      background: rgba(251, 191, 36, 0.2);
-      border-color: rgba(251, 191, 36, 0.78);
-    }
-
-    .action-btn.btn-save:hover,
-    .action-btn.btn-save.is-hovering {
-      background: rgba(56, 189, 248, 0.26);
-      border-color: rgba(56, 189, 248, 0.85);
-    }
-
-    /* Dwell progress SVG overlay */
-    .dwell-ring {
-      position: absolute;
-      inset: -5px;
-      width: calc(100% + 10px);
-      height: calc(100% + 10px);
-      pointer-events: none;
-      overflow: visible;
-    }
-
-    .dwell-ring-track {
-      fill: none;
-      stroke: rgba(255, 255, 255, 0.2);
-      stroke-width: 4;
-    }
-
-    .dwell-ring-progress {
-      fill: none;
-      stroke: var(--accent-hover);
-      stroke-width: 4.5;
-      stroke-linecap: round;
-    }
-
-    .btn-danger .dwell-ring-progress {
-      stroke: #fb7185;
-    }
-
-    /* Bottom-left status badge */
-    .status-badge {
-      position: fixed;
-      left: clamp(14px, 2vw, 22px);
-      bottom: clamp(14px, 2vw, 22px);
-      z-index: 20;
+      top: 18px;
+      right: 18px;
       display: inline-flex;
       align-items: center;
       gap: 11px;
-      padding: 10px 16px;
+      padding: 10px 18px 10px 12px;
       background: var(--glass-bg);
-      border: 1px solid var(--glass-border);
-      border-radius: var(--radius-pill);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
-      font-size: 13px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      pointer-events: none;
+      border: 1.5px solid var(--glass-border);
+      border-radius: 999px;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+      transition: transform 0.22s cubic-bezier(0.22, 1.4, 0.36, 1), border-color 0.2s ease;
+      transform-origin: center right;
     }
 
-    .status-mode {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 92px;
+    .color-badge.is-pop {
+      animation: badgePop 0.38s cubic-bezier(0.2, 1.45, 0.35, 1);
     }
 
-    .status-dot {
-      width: 10px;
-      height: 10px;
+    @keyframes badgePop {
+      0% { transform: scale(1); }
+      40% { transform: scale(1.22); }
+      100% { transform: scale(1); }
+    }
+
+    .badge-chip {
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
-      background: #94a3b8;
-      box-shadow: 0 0 10px rgba(148, 163, 184, 0.6);
-      transition: background 0.16s ease, box-shadow 0.16s ease;
+      background: var(--current-color);
+      border: 2px solid rgba(255, 255, 255, 0.92);
+      box-shadow: 0 0 14px var(--current-color);
+      flex-shrink: 0;
+      transition: background-color 0.2s ease, box-shadow 0.2s ease;
     }
 
-    .status-badge[data-mode="pen"] .status-dot {
-      background: var(--accent-pen);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.9);
+    .badge-text {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
     }
 
-    .status-badge[data-mode="eraser"] .status-dot {
-      background: var(--accent-eraser);
-      box-shadow: 0 0 12px rgba(245, 158, 11, 0.9);
+    .badge-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
     }
 
-    .status-badge[data-mode="hover"] .status-dot {
-      background: var(--accent-hover);
-      box-shadow: 0 0 12px rgba(34, 211, 238, 0.9);
-    }
-
-    .status-badge[data-mode="gun"] .status-dot {
-      background: var(--accent-gun);
-      box-shadow: 0 0 12px rgba(251, 191, 36, 0.85);
-    }
-
-    .status-sep {
-      width: 1px;
-      height: 16px;
-      background: rgba(255, 255, 255, 0.2);
-    }
-
-    .status-brush {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
+    .badge-sub {
+      font-size: 11px;
       color: var(--text-secondary);
       font-weight: 500;
     }
 
-    .status-color-chip {
-      width: 13px;
-      height: 13px;
+    /* Color dots preview row under the badge */
+    .color-dots {
+      position: absolute;
+      top: 72px;
+      right: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 10px;
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      backdrop-filter: blur(10px);
+    }
+
+    .dot-swatch {
+      width: 11px;
+      height: 11px;
       border-radius: 50%;
-      background: #ff3b30;
-      border: 1.5px solid rgba(255, 255, 255, 0.72);
+      opacity: 0.45;
+      transition: transform 0.18s ease, opacity 0.18s ease, box-shadow 0.18s ease;
     }
 
-    .status-extra {
-      font-size: 11.5px;
-      color: #7dd3fc;
-      font-weight: 600;
+    .dot-swatch.is-active {
+      opacity: 1;
+      transform: scale(1.3);
+      box-shadow: 0 0 0 2px #fff;
     }
 
-    /* Bottom-right compact gesture hint */
-    .gesture-hint {
-      position: fixed;
-      right: clamp(14px, 2vw, 22px);
-      bottom: clamp(14px, 2vw, 22px);
-      z-index: 20;
+    /* Top-left compact status & controls */
+    .top-controls {
+      position: absolute;
+      top: 18px;
+      left: 18px;
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 9px 14px;
-      background: rgba(15, 23, 42, 0.52);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: var(--radius-pill);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      font-size: 12px;
-      color: var(--text-secondary);
-      pointer-events: none;
+      flex-wrap: wrap;
+      gap: 8px;
+      max-width: calc(100vw - 200px);
     }
 
-    .gesture-hint strong {
-      color: var(--text-primary);
-      font-weight: 600;
-    }
-
-    #toast {
-      position: fixed;
-      left: 50%;
-      bottom: 72px;
-      transform: translateX(-50%) translateY(14px);
-      z-index: 30;
-      padding: 9px 18px;
-      background: var(--glass-bg-strong);
-      border: 1px solid var(--glass-highlight);
-      border-radius: var(--radius-pill);
-      backdrop-filter: blur(16px);
-      color: var(--text-primary);
+    .hud-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 14px;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-radius: 999px;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
       font-size: 13px;
       font-weight: 600;
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
-      opacity: 0;
+      color: var(--text-primary);
+      pointer-events: auto;
+    }
+
+    .hud-pill.is-status {
       pointer-events: none;
+    }
+
+    .mode-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #94a3b8;
+      transition: background 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .mode-dot[data-mode="draw"] {
+      background: var(--current-color);
+      box-shadow: 0 0 10px var(--current-color);
+    }
+
+    .mode-dot[data-mode="zoom"] {
+      background: #38bdf8;
+      box-shadow: 0 0 10px #38bdf8;
+    }
+
+    .mode-dot[data-mode="color"] {
+      background: #f472b6;
+      box-shadow: 0 0 10px #f472b6;
+    }
+
+    .hud-btn {
+      cursor: pointer;
+      font-family: inherit;
+      transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .hud-btn:hover {
+      background: rgba(30, 41, 59, 0.85);
+      border-color: rgba(255, 255, 255, 0.42);
+      transform: translateY(-1px);
+    }
+
+    .hud-btn:active {
+      transform: scale(0.96);
+    }
+
+    .hud-btn.is-danger:hover {
+      background: rgba(220, 38, 38, 0.35);
+      border-color: rgba(248, 113, 113, 0.8);
+    }
+
+    .hand-select {
+      background: transparent;
+      border: none;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .hand-select option {
+      background: #0f172a;
+      color: #f8fafc;
+    }
+
+    /* Bottom gesture legend */
+    .gesture-bar {
+      position: absolute;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 9px 18px;
+      background: rgba(15, 23, 42, 0.56);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 999px;
+      backdrop-filter: blur(12px);
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      max-width: calc(100vw - 24px);
+      overflow: hidden;
+    }
+
+    .gesture-bar strong {
+      color: var(--text-primary);
+      font-weight: 700;
+    }
+
+    /* Toast notification */
+    #toast {
+      position: absolute;
+      left: 50%;
+      top: 84px;
+      transform: translateX(-50%) translateY(-12px);
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 10px 20px;
+      background: var(--glass-bg-strong);
+      border: 1.5px solid rgba(255, 255, 255, 0.25);
+      border-radius: 999px;
+      backdrop-filter: blur(14px);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      opacity: 0;
       transition: opacity 0.2s ease, transform 0.2s ease;
     }
 
     #toast.is-visible {
       opacity: 1;
       transform: translateX(-50%) translateY(0);
+    }
+
+    .toast-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--current-color);
     }
 
     /* Start / Permission Overlay */
@@ -471,33 +364,20 @@
 
     .overlay-card {
       width: 100%;
-      max-width: 470px;
+      max-width: 460px;
       padding: 32px 28px 26px;
-      background: rgba(30, 41, 59, 0.74);
+      background: rgba(30, 41, 59, 0.78);
       border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: var(--radius-card);
-      box-shadow: 0 26px 60px rgba(0, 0, 0, 0.5);
+      border-radius: 22px;
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.52);
       text-align: center;
     }
 
-    .overlay-icon {
-      width: 56px;
-      height: 56px;
-      margin: 0 auto 14px;
-      border-radius: 17px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(56, 189, 248, 0.16);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      color: #38bdf8;
-    }
-
     .overlay-card h1 {
-      font-size: 23px;
+      font-size: 24px;
       font-weight: 700;
       letter-spacing: -0.02em;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
     }
 
     .overlay-card p {
@@ -509,8 +389,7 @@
 
     .guide-list {
       display: grid;
-      grid-template-columns: 1fr;
-      gap: 8px;
+      gap: 9px;
       margin-bottom: 22px;
       text-align: left;
     }
@@ -518,24 +397,27 @@
     .guide-item {
       display: flex;
       align-items: center;
-      gap: 11px;
-      padding: 9px 13px;
-      background: rgba(15, 23, 42, 0.54);
+      gap: 12px;
+      padding: 10px 14px;
+      background: rgba(15, 23, 42, 0.55);
       border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 13px;
+      border-radius: 14px;
       font-size: 12.5px;
-      line-height: 1.4;
+      line-height: 1.45;
     }
 
-    .guide-emoji {
-      font-size: 19px;
+    .guide-badge {
       width: 26px;
-      text-align: center;
+      height: 26px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 13px;
       flex-shrink: 0;
-    }
-
-    .guide-item strong {
-      color: #ffffff;
+      background: rgba(255, 235, 59, 0.2);
+      color: #FFEB3B;
     }
 
     .guide-item span {
@@ -544,22 +426,22 @@
 
     .start-btn {
       width: 100%;
-      height: 48px;
+      height: 50px;
       border: none;
-      border-radius: 13px;
-      background: linear-gradient(135deg, #0ea5e9, #2563eb);
-      color: #ffffff;
+      border-radius: 14px;
+      background: #FFEB3B;
+      color: #0f172a;
       font-family: inherit;
       font-size: 15px;
       font-weight: 700;
       cursor: pointer;
-      box-shadow: 0 10px 24px rgba(14, 165, 233, 0.35);
-      transition: transform 0.16s ease, filter 0.16s ease, opacity 0.16s ease;
+      box-shadow: 0 10px 26px rgba(255, 235, 59, 0.28);
+      transition: transform 0.15s ease, filter 0.15s ease, opacity 0.15s ease;
     }
 
     .start-btn:hover:not(:disabled) {
       transform: translateY(-1px);
-      filter: brightness(1.08);
+      filter: brightness(1.05);
     }
 
     .start-btn:disabled {
@@ -578,236 +460,103 @@
       color: #fca5a5;
     }
 
-    @media (max-width: 1120px) {
-      .tool-divider {
+    @media (max-width: 720px) {
+      .gesture-bar {
         display: none;
       }
-      .gesture-hint {
-        display: none;
+      .top-controls {
+        max-width: calc(100vw - 150px);
       }
-    }
-
-    @media (max-width: 640px) {
-      #toolbar {
-        padding: 8px 10px;
-        gap: 6px;
-        border-radius: 18px;
-      }
-      .color-btn {
-        width: 34px;
-        height: 34px;
-      }
-      .size-btn {
-        width: 38px;
-        height: 38px;
-      }
-      .action-btn {
+      .hud-pill {
         height: 36px;
-        padding: 0 9px;
-        font-size: 11.5px;
-      }
-      .status-badge {
-        left: 10px;
-        bottom: 10px;
-        padding: 8px 12px;
+        padding: 0 11px;
         font-size: 12px;
+      }
+      .color-badge {
+        padding: 8px 14px 8px 10px;
       }
     }
   </style>
 </head>
 <body>
-  <video id="webcam" autoplay playsinline muted></video>
-
-  <!-- 3-Layer Stage: Mirrored video / Pure ink strokes / Topmost cursor & UI -->
-  <div class="stage" id="stage">
-    <canvas id="videoCanvas" class="layer"></canvas>
-    <canvas id="drawCanvas" class="layer"></canvas>
-    <canvas id="uiCanvas" class="layer"></canvas>
+  <!-- Mirrored & Zoomable Camera Stage -->
+  <div id="cameraStage">
+    <video id="webcam" autoplay playsinline muted></video>
+    <canvas id="drawCanvas"></canvas>
+    <canvas id="landmarkCanvas"></canvas>
   </div>
 
-  <!-- Floating Air-Touch Toolbar -->
-  <div class="toolbar-wrap">
-    <nav id="toolbar" aria-label="에어 캔버스 도구 모음">
-      <!-- Color Palette -->
-      <div class="tool-group" role="group" aria-label="색상 팔레트">
-        <button type="button" class="air-btn color-btn" id="btn-color-red" data-action="color" data-color="#FF3B30" data-name="빨강" data-dwell="500" title="빨강">
-          <span class="color-swatch" style="--swatch-color: #FF3B30;"></span>
-        </button>
-        <button type="button" class="air-btn color-btn" id="btn-color-orange" data-action="color" data-color="#FF9500" data-name="주황" data-dwell="500" title="주황">
-          <span class="color-swatch" style="--swatch-color: #FF9500;"></span>
-        </button>
-        <button type="button" class="air-btn color-btn is-active" id="btn-color-yellow" data-action="color" data-color="#FFD60A" data-name="노랑" data-dwell="500" title="노랑">
-          <span class="color-swatch" style="--swatch-color: #FFD60A;"></span>
-        </button>
-        <button type="button" class="air-btn color-btn" id="btn-color-green" data-action="color" data-color="#34C759" data-name="초록" data-dwell="500" title="초록">
-          <span class="color-swatch" style="--swatch-color: #34C759;"></span>
-        </button>
-        <button type="button" class="air-btn color-btn" id="btn-color-blue" data-action="color" data-color="#0A84FF" data-name="파랑" data-dwell="500" title="파랑">
-          <span class="color-swatch" style="--swatch-color: #0A84FF;"></span>
-        </button>
-        <button type="button" class="air-btn color-btn" id="btn-color-white" data-action="color" data-color="#FFFFFF" data-name="흰색" data-dwell="500" title="흰색">
-          <span class="color-swatch" style="--swatch-color: #FFFFFF;"></span>
-        </button>
+  <!-- Non-Mirrored, Unscaled UI Layer -->
+  <div id="hud">
+    <!-- Top-left status & minimal controls -->
+    <div class="top-controls">
+      <div class="hud-pill is-status" aria-live="polite">
+        <span class="mode-dot" id="modeDot" data-mode="idle"></span>
+        <span id="modeLabel">대기</span>
       </div>
 
-      <div class="tool-divider" aria-hidden="true"></div>
-
-      <!-- Brush Sizes -->
-      <div class="tool-group" role="group" aria-label="펜 굵기">
-        <button type="button" class="air-btn size-btn" id="btn-size-4" data-action="size" data-size="4" data-name="얇게" data-dwell="500" title="얇게 (4px)">
-          <span class="size-dot" style="width: 6px; height: 6px;"></span>
-          <span class="size-label">4px</span>
-        </button>
-        <button type="button" class="air-btn size-btn" id="btn-size-10" data-action="size" data-size="10" data-name="보통" data-dwell="500" title="보통 (10px)">
-          <span class="size-dot" style="width: 13px; height: 13px;"></span>
-          <span class="size-label">10px</span>
-        </button>
-        <button type="button" class="air-btn size-btn is-active" id="btn-size-20" data-action="size" data-size="20" data-name="굵게" data-dwell="500" title="굵게 (20px)">
-          <span class="size-dot" style="width: 22px; height: 22px;"></span>
-          <span class="size-label">20px</span>
-        </button>
+      <div class="hud-pill" title="현재 화면 배율">
+        <span id="zoomLabel">1.00x</span>
       </div>
 
-      <div class="tool-divider" aria-hidden="true"></div>
+      <label class="hud-pill" title="제스처 기준 손 선택">
+        <select class="hand-select" id="handSelect" aria-label="기준 손 선택">
+          <option value="auto">자동(주 손)</option>
+          <option value="Right">오른손</option>
+          <option value="Left">왼손</option>
+        </select>
+      </label>
 
-      <!-- Drawing Assist & Edit Actions -->
-      <div class="tool-group" role="group" aria-label="필기 보조 및 기능 버튼">
-        <button type="button" class="air-btn action-btn btn-highlighter is-on" id="btn-highlighter" data-action="highlighter" data-dwell="500" title="형광펜 ON/OFF (단축키 H)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m9 11-6 6v3h9l3-3" />
-            <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
-          </svg>
-          <span>형광펜</span>
-        </button>
-
-        <button type="button" class="air-btn action-btn btn-line" id="btn-line" data-action="line" data-dwell="500" title="직선/밑줄 모드 (ON 시 직선 및 수평 자동 스냅)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <line x1="4" y1="18" x2="20" y2="6" />
-          </svg>
-          <span>직선/밑줄</span>
-        </button>
-
-        <button type="button" class="air-btn action-btn btn-eraser" id="btn-eraser" data-action="eraser" data-dwell="500" title="지우개 모드 ON/OFF (단축키 E)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-            <path d="M22 21H7" />
-            <path d="m5 11 9 9" />
-          </svg>
-          <span>지우개</span>
-        </button>
-
-        <button type="button" class="air-btn action-btn" id="btn-undo" data-action="undo" data-dwell="500" title="마지막 획 되돌리기 (Ctrl+Z)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 14L4 9l5-5" />
-            <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-          </svg>
-          <span>되돌리기</span>
-        </button>
-
-        <button type="button" class="air-btn action-btn btn-guide" id="btn-guide" data-action="guide" data-dwell="500" title="줄노트 가이드 ON/OFF">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="3" y1="6" x2="21" y2="6" />
-            <line x1="3" y1="12" x2="21" y2="12" />
-            <line x1="3" y1="18" x2="21" y2="18" />
-          </svg>
-          <span id="guideLabel">가이드</span>
-        </button>
-
-        <button type="button" class="air-btn action-btn btn-toggle is-on" id="btn-skeleton" data-action="skeleton" data-dwell="500" title="손 뼈대 표시 ON/OFF">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="5" r="2" />
-            <circle cx="6" cy="12" r="2" />
-            <circle cx="18" cy="12" r="2" />
-            <circle cx="12" cy="19" r="2" />
-            <path d="M12 7v10" />
-            <path d="M7.7 10.9 10.5 6.8" />
-            <path d="M16.3 10.9 13.5 6.8" />
-          </svg>
-          <span id="skeletonLabel">뼈대 ON</span>
-        </button>
-
-        <button type="button" class="air-btn action-btn btn-danger" id="btn-clear" data-action="clear" data-dwell="1200" title="전체 지우기 (1.2초 호버)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 6h18" />
-            <path d="M8 6V4h8v2" />
-            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-          </svg>
-          <span>전체 지우기</span>
-        </button>
-
-        <button type="button" class="air-btn action-btn btn-save" id="btn-save" data-action="save" data-dwell="500" title="투명 배경 PNG 저장">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="7 10 12 15 17 10" />
-            <line x1="12" y1="15" x2="12" y2="3" />
-          </svg>
-          <span>저장</span>
-        </button>
-      </div>
-    </nav>
-  </div>
-
-  <!-- Bottom-left Status Badge -->
-  <div class="status-badge" id="statusBadge" data-mode="idle" aria-live="polite">
-    <div class="status-mode">
-      <span class="status-dot"></span>
-      <span id="statusModeText">대기 모드</span>
+      <button type="button" class="hud-pill hud-btn" id="resetZoomBtn" title="배율 1.0x 초기화">배율 리셋</button>
+      <button type="button" class="hud-pill hud-btn is-danger" id="clearBtn" title="형광펜 전체 지우기">지우기</button>
     </div>
-    <span class="status-sep"></span>
-    <div class="status-brush">
-      <span class="status-color-chip" id="statusColorChip"></span>
-      <span id="statusBrushText">빨강 · 10px</span>
+
+    <!-- Top-right current highlighter color badge -->
+    <div class="color-badge" id="colorBadge" aria-live="polite">
+      <span class="badge-chip" id="badgeChip"></span>
+      <div class="badge-text">
+        <span class="badge-title" id="badgeTitle">노랑 형광펜</span>
+        <span class="badge-sub" id="badgeSub">엄지+중지 탭으로 변경</span>
+      </div>
     </div>
-    <span class="status-extra" id="statusExtra"></span>
-  </div>
 
-  <!-- Bottom-right Gesture Hint -->
-  <div class="gesture-hint" aria-hidden="true">
-    <span><strong>검지(엄지 접기)</strong> 그리기</span>
-    <span>·</span>
-    <span><strong>총 모양(검지+엄지)</strong> 펜 떼기</span>
-    <span>·</span>
-    <span><strong>H</strong> 형광펜</span>
-    <span>·</span>
-    <span><strong>E / [지우개]</strong> 지우기</span>
-    <span>·</span>
-    <span><strong>Ctrl+Z</strong> 되돌리기</span>
-    <span>·</span>
-    <span><strong>Space</strong> 누르는 동안 그리기</span>
-  </div>
+    <!-- Cycle preview dots -->
+    <div class="color-dots" id="colorDots" aria-hidden="true"></div>
 
-  <div id="toast" role="status" aria-live="polite"></div>
+    <!-- Toast notification -->
+    <div id="toast" role="status" aria-live="polite">
+      <span class="toast-dot" id="toastDot"></span>
+      <span id="toastText">노랑 형광펜</span>
+    </div>
+
+    <!-- Bottom gesture priority legend -->
+    <div class="gesture-bar" aria-hidden="true">
+      <span><strong>1. 핀치 줌:</strong> 엄지+검지 맞댄 후 벌리기/오무리기</span>
+      <span>·</span>
+      <span><strong>2. 색상 변경:</strong> 엄지+중지 0.3초 탭</span>
+      <span>·</span>
+      <span><strong>3. 그리기:</strong> 검지만 펴기</span>
+    </div>
+  </div>
 
   <!-- Start / Permission Overlay -->
   <div id="overlay">
     <div class="overlay-card">
-      <div class="overlay-icon">
-        <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 19l7-7 3 3-7 7-3-3z" />
-          <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-          <path d="M2 2l7.586 7.586" />
-          <circle cx="11" cy="11" r="2" />
-        </svg>
-      </div>
-      <h1>에어 캔버스</h1>
-      <p>기본 <strong>노란 형광펜</strong>으로 시작하며, 3D 관절 각도 인식 · 고속 끊김 방지 잠금 ·<br />자동 직선·수평 밑줄 보정을 지원합니다.</p>
+      <h1>에어 형광펜</h1>
+      <p>양손(42개 랜드마크)을 초록 점·빨간 선으로 실시간 추적하며<br />종이 위 검은 글씨가 비치는 <code>multiply</code> 형광펜을 사용합니다.</p>
 
       <div class="guide-list">
         <div class="guide-item">
-          <div class="guide-emoji">🖍️</div>
-          <div><strong>형광펜 / 펜 모드 (기본: 노란 형광펜)</strong><br /><span>검지를 펴고 <strong>엄지를 접으면</strong> 그려집니다. 상단 <strong>[형광펜]</strong> 버튼(<strong>H 키</strong>)으로 일반 펜과 전환하며, 끝에서 0.35초 멈추면 <strong>직선·수평 밑줄</strong>로 보정됩니다.</span></div>
+          <div class="guide-badge">1</div>
+          <div><strong>핀치 줌 (최우선)</strong><br /><span>엄지(4번)+검지(8번)를 맞댄 상태로 벌리면 확대, 오무리면 축소됩니다.</span></div>
         </div>
         <div class="guide-item">
-          <div class="guide-emoji">👉</div>
-          <div><strong>총 모양 (펜 떼기 / 이동)</strong><br /><span>검지를 편 상태에서 <strong>엄지를 펴 총 모양</strong>을 만들면 선이 끊어지고 안전하게 이동합니다. (손바닥 펴기·주먹으로도 정지)</span></div>
+          <div class="guide-badge">2</div>
+          <div><strong>형광펜 색상 변경</strong><br /><span>엄지(4번)+중지(12번)를 0.3초간 맞대면 노랑 → 분홍 → 하늘 → 연두 순으로 바뀝니다.</span></div>
         </div>
         <div class="guide-item">
-          <div class="guide-emoji">🧽</div>
-          <div><strong>지우개 모드</strong><br /><span>상단 <strong>[지우개]</strong> 버튼(0.5초 호버/클릭) 또는 <strong>E 키</strong>를 켜면 검지 끝으로 정밀하게 지울 수 있습니다.</span></div>
-        </div>
-        <div class="guide-item">
-          <div class="guide-emoji">🛠️</div>
-          <div><strong>편집 도구 &amp; 단축키</strong><br /><span><strong>[직선/밑줄]</strong>, <strong>[되돌리기]</strong>(<code>Ctrl+Z</code>), <strong>[가이드]</strong>, <strong>[전체 지우기]</strong>(1.2초 호버), <strong>Space 키</strong>·양손 클러치(반대 손 주먹/핀치) 지원.</span></div>
+          <div class="guide-badge">3</div>
+          <div><strong>형광펜 그리기</strong><br /><span>검지만 편 상태에서 검지 끝(8번)을 따라 형광펜 선을 그립니다.</span></div>
         </div>
       </div>
 
@@ -821,288 +570,238 @@
       "use strict";
 
       /* =====================================================================
-         1. One Euro Filter (Speed-adaptive jitter & lag killer)
+         1. Configuration & Color Cycle
          ===================================================================== */
-      class LowPassFilter {
-        constructor(alpha = 0.5) {
-          this.alpha = alpha;
-          this.s = null;
-        }
-        filter(value, alpha) {
-          if (alpha !== undefined) this.alpha = alpha;
-          if (this.s === null) {
-            this.s = value;
-          } else {
-            this.s = this.alpha * value + (1 - this.alpha) * this.s;
-          }
-          return this.s;
-        }
-        reset() {
-          this.s = null;
-        }
-      }
+      const COLORS = [
+        { name: "노랑", hex: "#FFEB3B" },
+        { name: "분홍", hex: "#FF4081" },
+        { name: "하늘", hex: "#40C4FF" },
+        { name: "연두", hex: "#76FF03" },
+      ];
 
-      class OneEuroFilter {
-        constructor(minCutoff = 1.4, beta = 0.04, dCutoff = 1.0) {
-          this.minCutoff = minCutoff;
-          this.beta = beta;
-          this.dCutoff = dCutoff;
-          this.xFilter = new LowPassFilter();
-          this.dxFilter = new LowPassFilter();
-          this.lastTime = null;
-        }
-        alpha(cutoff, dt) {
-          const tau = 1.0 / (2 * Math.PI * cutoff);
-          return 1.0 / (1.0 + tau / dt);
-        }
-        filter(value, timestampSec) {
-          if (this.lastTime === null) {
-            this.lastTime = timestampSec;
-            this.dxFilter.reset();
-            return this.xFilter.filter(value, 1.0);
-          }
-          const dt = Math.max(timestampSec - this.lastTime, 1 / 240);
-          this.lastTime = timestampSec;
+      // MediaPipe 21-landmark skeleton connections
+      const HAND_CONNECTIONS = [
+        [0, 1], [1, 2], [2, 3], [3, 4],         // Thumb
+        [0, 5], [5, 6], [6, 7], [7, 8],         // Index
+        [5, 9], [9, 10], [10, 11], [11, 12],    // Middle
+        [9, 13], [13, 14], [14, 15], [15, 16],  // Ring
+        [13, 17], [17, 18], [18, 19], [19, 20], // Pinky
+        [0, 17],                                // Palm base
+      ];
 
-          const prevX = this.xFilter.s === null ? value : this.xFilter.s;
-          const dx = (value - prevX) / dt;
-          const edx = this.dxFilter.filter(dx, this.alpha(this.dCutoff, dt));
-          const cutoff = this.minCutoff + this.beta * Math.abs(edx);
-          return this.xFilter.filter(value, this.alpha(cutoff, dt));
-        }
-        reset() {
-          this.xFilter.reset();
-          this.dxFilter.reset();
-          this.lastTime = null;
-        }
-      }
+      // Thresholds normalized by palm size (wrist[0] -> middle MCP[9])
+      const TAP_CONTACT_RATIO = 0.28;         // Thumb(4)-Middle(12) contact threshold (0.25~0.30)
+      const TAP_RELEASE_RATIO = 0.36;         // Release hysteresis before allowing next tap
+      const TAP_HOLD_MS = 300;                // Hold 0.3s to trigger color change
+      const TAP_COOLDOWN_MS = 700;            // 0.7s cooldown after color switch
 
-      class OneEuro2D {
-        constructor(minCutoff = 1.4, beta = 0.045, dCutoff = 1.0) {
-          this.fx = new OneEuroFilter(minCutoff, beta, dCutoff);
-          this.fy = new OneEuroFilter(minCutoff, beta, dCutoff);
-        }
-        filter(pt, timestampMs) {
-          const t = timestampMs / 1000;
-          return {
-            x: this.fx.filter(pt.x, t),
-            y: this.fy.filter(pt.y, t),
-          };
-        }
-        reset() {
-          this.fx.reset();
-          this.fy.reset();
-        }
-      }
+      const ZOOM_ENGAGE_RATIO = 0.38;         // Thumb(4)-Index(8) close threshold to start pinch zoom
+      const ZOOM_CONFLICT_RATIO = 0.40;       // Block color tap when thumb-index < 0.40
+      const ZOOM_EXIT_WIDE_RATIO = 1.35;      // Wide open release threshold
+      const ZOOM_MIN = 1.0;
+      const ZOOM_MAX = 3.2;
+      const ZOOM_SENSITIVITY = 2.4;
+
+      const HIGHLIGHTER_WIDTH = 22;           // Solid brush width (blended via CSS multiply + opacity 0.45)
+      const MIN_DRAW_STEP_PX = 3.5;
 
       /* =====================================================================
-         2. DOM & 3-Layer Canvas Setup
+         2. DOM References
          ===================================================================== */
+      const cameraStage = document.getElementById("cameraStage");
       const videoEl = document.getElementById("webcam");
-      const videoCanvas = document.getElementById("videoCanvas");
-      const videoCtx = videoCanvas.getContext("2d");
       const drawCanvas = document.getElementById("drawCanvas");
       const drawCtx = drawCanvas.getContext("2d");
-      const uiCanvas = document.getElementById("uiCanvas");
-      const uiCtx = uiCanvas.getContext("2d");
+      const landmarkCanvas = document.getElementById("landmarkCanvas");
+      const lmCtx = landmarkCanvas.getContext("2d");
 
-      const toolbarEl = document.getElementById("toolbar");
-      const airButtons = Array.from(document.querySelectorAll(".air-btn"));
-      const colorButtons = Array.from(document.querySelectorAll(".color-btn"));
-      const sizeButtons = Array.from(document.querySelectorAll(".size-btn"));
-      const highlighterBtn = document.getElementById("btn-highlighter");
-      const lineBtn = document.getElementById("btn-line");
-      const eraserBtn = document.getElementById("btn-eraser");
-      const guideBtn = document.getElementById("btn-guide");
-      const skeletonBtn = document.getElementById("btn-skeleton");
-      const skeletonLabel = document.getElementById("skeletonLabel");
+      const modeDot = document.getElementById("modeDot");
+      const modeLabel = document.getElementById("modeLabel");
+      const zoomLabel = document.getElementById("zoomLabel");
+      const handSelect = document.getElementById("handSelect");
+      const resetZoomBtn = document.getElementById("resetZoomBtn");
+      const clearBtn = document.getElementById("clearBtn");
 
-      const statusBadge = document.getElementById("statusBadge");
-      const statusModeText = document.getElementById("statusModeText");
-      const statusColorChip = document.getElementById("statusColorChip");
-      const statusBrushText = document.getElementById("statusBrushText");
-      const statusExtra = document.getElementById("statusExtra");
+      const colorBadge = document.getElementById("colorBadge");
+      const badgeChip = document.getElementById("badgeChip");
+      const badgeTitle = document.getElementById("badgeTitle");
+      const colorDotsEl = document.getElementById("colorDots");
+
       const toastEl = document.getElementById("toast");
+      const toastDot = document.getElementById("toastDot");
+      const toastText = document.getElementById("toastText");
 
       const overlayEl = document.getElementById("overlay");
       const startBtn = document.getElementById("startBtn");
       const overlayStatus = document.getElementById("overlayStatus");
 
       /* =====================================================================
-         3. State & Tuning Constants
+         3. Per-Hand State & Global App State
          ===================================================================== */
-      const ERASER_RADIUS = 38;
-      const HIGHLIGHTER_ALPHA = 0.38;     // Translucent marker look on both webcam & paper/docs
-      const TOOLBAR_SAFE_MARGIN = 14;
-      const HOLD_STRAIGHTEN_MS = 350;     // Hold still for 0.35s to snap freehand -> straight line
-      const HOLD_MOVE_RADIUS_PX = 14;     // Allowed drift while holding for straight snap
-      const MIN_STRAIGHTEN_LEN_PX = 36;   // Minimum stroke length to qualify for straight snap
-      const HORIZONTAL_SNAP_DEG = 8;      // Degrees within horizontal to snap flat underline
-      const TAIL_TRIM_POINTS = 2;         // Trim last 2 points when ending stroke via gesture lift
-      const MIN_DRAW_STEP_PX = 4;         // Keep curves smooth even on small letters
-      const STROKE_SMOOTH_PASSES = 2;     // Weighted moving-average passes on commit
-      const PEN_UP_GRACE_MS = 380;        // Longer grace window absorbs fast-motion blur dropouts
-      const FAST_SPEED_LOCK_PX_S = 420;   // While moving faster than this, ignore pose-blur drops
+      function createHandState() {
+        return {
+          // Pinch zoom state
+          isZooming: false,
+          zoomEngageFrames: 0,
+          zoomExitFrames: 0,
+          lastPinchDist: null,
+
+          // Thumb+Middle color tap state
+          tapStartTime: 0,
+          tapProgress: 0, // 0..1
+          tapLocked: false,
+          lastColorSwitchAt: 0,
+          isContacting: false,
+
+          // Drawing state
+          isDrawing: false,
+          smoothIndex: null,
+          lastPt: null,
+          lastMid: null,
+        };
+      }
 
       const state = {
-        color: "#FFD60A",
-        colorName: "노랑",
-        lineWidth: 20,
-        showSkeleton: true,
-        showGuide: false,
-        highlighterMode: true,
-        lineMode: false,
-        eraserMode: false,
-
-        mode: "idle", // "pen" | "eraser" | "idle" | "hover" | "gun"
-        rawGesture: "idle",
-        candidateGesture: "idle",
-        candidateFrames: 0,
-        spacePressed: false,
-        clutchActive: false, // second hand making fist/pinch
-
         running: false,
         processing: false,
-        lostHandAt: 0,
-        gestureDropAt: 0,
-        lastIndexPt: null,
-        lastIndexTime: 0,
-        currentSpeed: 0,
-
         viewW: window.innerWidth,
         viewH: window.innerHeight,
         dpr: Math.min(window.devicePixelRatio || 1, 2),
-        videoRect: { offsetX: 0, offsetY: 0, drawW: window.innerWidth, drawH: window.innerHeight },
 
-        primaryLandmarks: null,
-        clutchLandmarks: null,
+        colorIndex: 0,
+        preferredHand: "auto", // "auto" | "Right" | "Left"
+        primaryHandKey: null,
 
-        // Adaptive filters: steady when slow (0.45), fast catch-up when moving quickly (beta 0.015)
-        indexFilter: new OneEuro2D(0.45, 0.015, 1.0),
-        eraserFilter: new OneEuro2D(0.9, 0.015, 1.0),
-        smoothIndex: null,
-        smoothEraser: null,
+        targetZoom: 1.0,
+        displayZoom: 1.0,
 
-        // Vector stroke history (powers Undo, Resize preservation & Hold-to-Line)
-        strokes: [],
-        activeStroke: null,
-        isDrawing: false,
-        isErasing: false,
+        mode: "idle", // "idle" | "zoom" | "color" | "draw"
 
-        // Hold-to-Line tracking
-        holdAnchorPt: null,
-        holdStartTime: 0,
-        didSnapCurrentStroke: false,
-
-        // Air-touch toolbar hover dwell state
-        hoveredBtn: null,
-        hoverStartTime: 0,
-        hoverProgress: 0,
-        lockedBtn: null,
-        inToolbarZone: false,
+        // Multi-hand data & isolated state keyed by hand label ("Left"/"Right" or "hand0"/"hand1")
+        latestHands: [], // [{ key, label, landmarks }]
+        handStates: new Map(),
       };
 
-      const HAND_CONNECTIONS = [
-        [0, 1], [1, 2], [2, 3], [3, 4],
-        [0, 5], [5, 6], [6, 7], [7, 8],
-        [5, 9], [9, 10], [10, 11], [11, 12],
-        [9, 13], [13, 14], [14, 15], [15, 16],
-        [13, 17], [17, 18], [18, 19], [19, 20],
-        [0, 17],
-      ];
+      function getHandState(key) {
+        if (!state.handStates.has(key)) {
+          state.handStates.set(key, createHandState());
+        }
+        return state.handStates.get(key);
+      }
+
+      function currentColor() {
+        return COLORS[state.colorIndex];
+      }
+
+      function nextColor() {
+        return COLORS[(state.colorIndex + 1) % COLORS.length];
+      }
 
       /* =====================================================================
-         4. SVG Dwell Ring Builder for Toolbar Buttons
+         4. Build Color Preview Dots & UI Helpers
          ===================================================================== */
-      const btnRingMap = new Map();
+      const dotEls = COLORS.map((c) => {
+        const el = document.createElement("span");
+        el.className = "dot-swatch";
+        el.style.backgroundColor = c.hex;
+        colorDotsEl.appendChild(el);
+        return el;
+      });
 
-      function attachDwellRing(btn) {
-        const isRound = btn.classList.contains("color-btn") || btn.classList.contains("size-btn");
-        const svgNS = "http://www.w3.org/2000/svg";
-        const svg = document.createElementNS(svgNS, "svg");
-        svg.classList.add("dwell-ring");
+      function syncColorUI(animate = false) {
+        const c = currentColor();
+        document.documentElement.style.setProperty("--current-color", c.hex);
+        badgeChip.style.backgroundColor = c.hex;
+        badgeChip.style.boxShadow = `0 0 14px ${c.hex}`;
+        badgeTitle.textContent = `${c.name} 형광펜`;
+        toastDot.style.backgroundColor = c.hex;
 
-        const rect = btn.getBoundingClientRect();
-        const w = Math.max(rect.width + 10, 1);
-        const h = Math.max(rect.height + 10, 1);
-        svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-        svg.style.opacity = "0";
+        dotEls.forEach((el, idx) => {
+          el.classList.toggle("is-active", idx === state.colorIndex);
+        });
 
-        let track, progress, totalLength;
-        if (isRound) {
-          const cx = w / 2;
-          const cy = h / 2;
-          const r = Math.min(w, h) / 2 - 2.5;
-          totalLength = 2 * Math.PI * r;
+        if (animate) {
+          colorBadge.classList.remove("is-pop");
+          void colorBadge.offsetWidth;
+          colorBadge.classList.add("is-pop");
+        }
+      }
 
-          track = document.createElementNS(svgNS, "circle");
-          track.setAttribute("cx", cx);
-          track.setAttribute("cy", cy);
-          track.setAttribute("r", r);
+      let toastTimer = null;
+      function showToast(text, duration = 1200) {
+        toastText.textContent = text;
+        toastEl.classList.add("is-visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), duration);
+      }
 
-          progress = document.createElementNS(svgNS, "circle");
-          progress.setAttribute("cx", cx);
-          progress.setAttribute("cy", cy);
-          progress.setAttribute("r", r);
-          progress.setAttribute("transform", `rotate(-90 ${cx} ${cy})`);
-        } else {
-          const rx = 16;
-          const rw = Math.max(w - 5, 1);
-          const rh = Math.max(h - 5, 1);
-          const r = Math.min(rx, rw / 2, rh / 2);
-          totalLength = 2 * (rw + rh - 4 * r) + 2 * Math.PI * r;
+      function cycleColor() {
+        state.colorIndex = (state.colorIndex + 1) % COLORS.length;
+        syncColorUI(true);
+        showToast(`${currentColor().name} 형광펜`);
+      }
 
-          track = document.createElementNS(svgNS, "rect");
-          track.setAttribute("x", 2.5);
-          track.setAttribute("y", 2.5);
-          track.setAttribute("width", rw);
-          track.setAttribute("height", rh);
-          track.setAttribute("rx", rx);
-          track.setAttribute("ry", rx);
+      function updateModeUI(mode) {
+        state.mode = mode;
+        modeDot.dataset.mode = mode;
+        const labels = {
+          idle: "대기",
+          zoom: "핀치 줌",
+          color: "색상 변경",
+          draw: "형광펜 그리기",
+        };
+        modeLabel.textContent = labels[mode] || "대기";
+      }
 
-          progress = document.createElementNS(svgNS, "rect");
-          progress.setAttribute("x", 2.5);
-          progress.setAttribute("y", 2.5);
-          progress.setAttribute("width", rw);
-          progress.setAttribute("height", rh);
-          progress.setAttribute("rx", rx);
-          progress.setAttribute("ry", rx);
+      /* =====================================================================
+         5. Responsive Canvas Sizing (Preserves Highlighter Ink)
+         ===================================================================== */
+      function resizeCanvases(preserve = true) {
+        const newW = window.innerWidth;
+        const newH = window.innerHeight;
+        const newDpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        let snapshot = null;
+        if (preserve && drawCanvas.width > 0 && drawCanvas.height > 0) {
+          snapshot = document.createElement("canvas");
+          snapshot.width = drawCanvas.width;
+          snapshot.height = drawCanvas.height;
+          snapshot.getContext("2d").drawImage(drawCanvas, 0, 0);
         }
 
-        track.classList.add("dwell-ring-track");
-        progress.classList.add("dwell-ring-progress");
-        progress.style.strokeDasharray = `${totalLength}`;
-        progress.style.strokeDashoffset = `${totalLength}`;
+        state.viewW = newW;
+        state.viewH = newH;
+        state.dpr = newDpr;
 
-        svg.appendChild(track);
-        svg.appendChild(progress);
-        btn.appendChild(svg);
+        [drawCanvas, landmarkCanvas].forEach((canvas) => {
+          canvas.width = Math.round(newW * newDpr);
+          canvas.height = Math.round(newH * newDpr);
+          canvas.style.width = `${newW}px`;
+          canvas.style.height = `${newH}px`;
+        });
 
-        btnRingMap.set(btn, { svg, progress, totalLength });
+        drawCtx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
+        lmCtx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
+
+        if (snapshot) {
+          drawCtx.drawImage(snapshot, 0, 0, snapshot.width, snapshot.height, 0, 0, newW, newH);
+        }
       }
 
-      function rebuildDwellRings() {
-        btnRingMap.forEach((info) => info.svg.remove());
-        btnRingMap.clear();
-        airButtons.forEach(attachDwellRing);
-      }
-
-      function setButtonRingProgress(btn, ratio) {
-        const info = btnRingMap.get(btn);
-        if (!info) return;
-        const c = Math.max(0, Math.min(1, ratio));
-        info.svg.style.opacity = c > 0 ? "1" : "0";
-        info.progress.style.strokeDashoffset = `${info.totalLength * (1 - c)}`;
-      }
+      let resizeTimer = null;
+      window.addEventListener("resize", () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => resizeCanvases(true), 80);
+      });
 
       /* =====================================================================
-         5. Responsive Canvas Sizing & Stroke Vector Redraw
+         6. Geometry & 3D Gesture Helpers
          ===================================================================== */
-      function computeVideoCoverRect() {
+      function landmarkToScreen(lm) {
         const W = state.viewW;
         const H = state.viewH;
-        const vw = videoEl.videoWidth || 640;
-        const vh = videoEl.videoHeight || 480;
+        const vw = videoEl.videoWidth || 1280;
+        const vh = videoEl.videoHeight || 720;
         const videoAspect = vw / vh;
         const viewAspect = W / H;
 
@@ -1118,123 +817,12 @@
           offsetX = 0;
           offsetY = (H - drawH) / 2;
         }
-        state.videoRect = { offsetX, offsetY, drawW, drawH };
-      }
 
-      function renderStrokeToCtx(ctx, stroke) {
-        const pts = stroke.points;
-        if (!pts || pts.length === 0) return;
-
-        ctx.save();
-        if (stroke.type === "eraser") {
-          ctx.globalCompositeOperation = "destination-out";
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = "rgba(0,0,0,1)";
-          ctx.strokeStyle = "rgba(0,0,0,1)";
-          ctx.lineWidth = stroke.radius * 2;
-        } else {
-          ctx.globalCompositeOperation = "source-over";
-          ctx.globalAlpha = stroke.alpha !== undefined ? stroke.alpha : 1;
-          ctx.fillStyle = stroke.color;
-          ctx.strokeStyle = stroke.color;
-          ctx.lineWidth = stroke.width;
-        }
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-
-        if (stroke.type === "line" && pts.length >= 2) {
-          ctx.beginPath();
-          ctx.moveTo(pts[0].x, pts[0].y);
-          ctx.lineTo(pts[1].x, pts[1].y);
-          ctx.stroke();
-        } else if (pts.length === 1) {
-          const r = stroke.type === "eraser" ? stroke.radius : stroke.width / 2;
-          ctx.beginPath();
-          ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.beginPath();
-          ctx.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length - 1; i++) {
-            const midX = (pts[i].x + pts[i + 1].x) / 2;
-            const midY = (pts[i].y + pts[i + 1].y) / 2;
-            ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
-          }
-          const last = pts[pts.length - 1];
-          ctx.lineTo(last.x, last.y);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      function redrawAllStrokes() {
-        drawCtx.clearRect(0, 0, state.viewW, state.viewH);
-        for (const stroke of state.strokes) {
-          renderStrokeToCtx(drawCtx, stroke);
-        }
-        if (state.activeStroke && state.activeStroke.type !== "line") {
-          renderStrokeToCtx(drawCtx, state.activeStroke);
-        }
-      }
-
-      function resizeCanvases() {
-        const oldW = state.viewW || 1;
-        const oldH = state.viewH || 1;
-        const newW = window.innerWidth;
-        const newH = window.innerHeight;
-        const newDpr = Math.min(window.devicePixelRatio || 1, 2);
-
-        // Scale existing vector strokes proportionally if viewport resized
-        if (state.strokes.length > 0 && (oldW !== newW || oldH !== newH)) {
-          const sx = newW / oldW;
-          const sy = newH / oldH;
-          for (const st of state.strokes) {
-            for (const p of st.points) {
-              p.x *= sx;
-              p.y *= sy;
-            }
-          }
-        }
-
-        state.viewW = newW;
-        state.viewH = newH;
-        state.dpr = newDpr;
-
-        [videoCanvas, drawCanvas, uiCanvas].forEach((canvas) => {
-          canvas.width = Math.round(newW * newDpr);
-          canvas.height = Math.round(newH * newDpr);
-          canvas.style.width = `${newW}px`;
-          canvas.style.height = `${newH}px`;
-        });
-
-        videoCtx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
-        drawCtx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
-        uiCtx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
-
-        computeVideoCoverRect();
-        redrawAllStrokes();
-        rebuildDwellRings();
-      }
-
-      let resizeTimer = null;
-      window.addEventListener("resize", () => {
-        clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(resizeCanvases, 80);
-      });
-
-      /* =====================================================================
-         6. Geometry & Gesture Recognition (with Thumb/Gun Pause + Hysteresis)
-         ===================================================================== */
-      function landmarkToScreen(lm) {
-        const { offsetX, offsetY, drawW, drawH } = state.videoRect;
+        // Video is mirrored via CSS scaleX(-1), so mirror X to align perfectly
         return {
-          x: state.viewW - (offsetX + lm.x * drawW),
+          x: W - (offsetX + lm.x * drawW),
           y: offsetY + lm.y * drawH,
         };
-      }
-
-      function dist2D(a, b, aspect = 1) {
-        return Math.hypot((a.x - b.x) * aspect, a.y - b.y);
       }
 
       function dist3D(a, b, aspect = 1) {
@@ -1242,7 +830,7 @@
         return Math.hypot((a.x - b.x) * aspect, a.y - b.y, dz);
       }
 
-      // Angle at joint B formed by segments B->A and B->C in 3D (degrees: 180 = straight, 0 = fully folded)
+      // 3D joint angle at vertex B (180° = straight, 0° = fully bent)
       function jointAngleDeg3D(a, b, c, aspect = 1) {
         const bax = (a.x - b.x) * aspect;
         const bay = a.y - b.y;
@@ -1257,941 +845,423 @@
         return (Math.acos(cos) * 180) / Math.PI;
       }
 
-      function snapStraightLine(start, end) {
-        const dx = end.x - start.x;
-        const dy = end.y - start.y;
-        const angleDeg = Math.abs((Math.atan2(dy, dx) * 180) / Math.PI);
-        const isNearHorizontal = angleDeg <= HORIZONTAL_SNAP_DEG || angleDeg >= 180 - HORIZONTAL_SNAP_DEG;
-        if (isNearHorizontal) {
-          return { start: { x: start.x, y: start.y }, end: { x: end.x, y: start.y }, horizontal: true };
-        }
-        return { start: { x: start.x, y: start.y }, end: { x: end.x, y: end.y }, horizontal: false };
-      }
-
-      function isThumbExtended(landmarks, aspect, palmSize, currentlyGun) {
-        const thumbCmc = landmarks[1];
-        const thumbMcp = landmarks[2];
-        const thumbIp = landmarks[3];
-        const thumbTip = landmarks[4];
-        const indexMcp = landmarks[5];
-        const pinkyMcp = landmarks[17];
-
-        // 3D thumb straightness (independent of hand rotation / tilt)
-        const mcpAngle = jointAngleDeg3D(thumbCmc, thumbMcp, thumbTip, aspect);
-        const ipAngle = jointAngleDeg3D(thumbMcp, thumbIp, thumbTip, aspect);
-        const tipToIndexMcp = dist3D(thumbTip, indexMcp, aspect) / palmSize;
-        const tipToPinkyMcp = dist3D(thumbTip, pinkyMcp, aspect) / palmSize;
-        const mcpToPinkyMcp = dist3D(thumbMcp, pinkyMcp, aspect) / palmSize;
-
-        // Hysteresis so gun pose doesn't flicker
-        const angleThresh = currentlyGun ? 132 : 144;
-        const idxThresh = currentlyGun ? 0.58 : 0.7;
-        const pinkyRatio = currentlyGun ? 1.06 : 1.14;
-
+      function isFingerStraight(lm, mcp, pip, dip, tip, aspect) {
         return (
-          mcpAngle > angleThresh &&
-          ipAngle > angleThresh - 8 &&
-          tipToIndexMcp > idxThresh &&
-          tipToPinkyMcp > mcpToPinkyMcp * pinkyRatio
+          jointAngleDeg3D(lm[mcp], lm[pip], lm[tip], aspect) > 132 &&
+          jointAngleDeg3D(lm[pip], lm[dip], lm[tip], aspect) > 125
         );
       }
 
-      function classifyPrimaryGesture(landmarks) {
-        const vw = videoEl.videoWidth || 640;
-        const vh = videoEl.videoHeight || 480;
-        const aspect = vw / vh;
-
-        const wrist = landmarks[0];
-        const palmSize = Math.max(dist3D(wrist, landmarks[9], aspect), 0.001);
-
-        // 3D joint-angle finger straight/folded detection (works regardless of pointing direction!)
-        const fingerPipAngle = (mcpIdx, pipIdx, tipIdx) =>
-          jointAngleDeg3D(landmarks[mcpIdx], landmarks[pipIdx], landmarks[tipIdx], aspect);
-
-        const isStraight = (mcpIdx, pipIdx, dipIdx, tipIdx, loose = false) => {
-          const pipAng = fingerPipAngle(mcpIdx, pipIdx, tipIdx);
-          const dipAng = jointAngleDeg3D(landmarks[pipIdx], landmarks[dipIdx], landmarks[tipIdx], aspect);
-          return loose ? pipAng > 120 && dipAng > 118 : pipAng > 132 && dipAng > 128;
-        };
-
-        const isCurled = (mcpIdx, pipIdx, tipIdx, loose = false) => {
-          const pipAng = fingerPipAngle(mcpIdx, pipIdx, tipIdx);
-          return pipAng < (loose ? 132 : 120);
-        };
-
-        const currentlyActive = state.isDrawing || state.isErasing;
-        const currentlyGun = state.mode === "gun";
-
-        const indexExt = isStraight(5, 6, 7, 8, currentlyActive);
-        const indexCurled = isCurled(5, 6, 8, false);
-        const middleExt = isStraight(9, 10, 11, 12, false);
-        const ringExt = isStraight(13, 14, 15, 16, false);
-        const pinkyExt = isStraight(17, 18, 19, 20, false);
-
-        const middleCurled = isCurled(9, 10, 12, false);
-        const ringCurled = isCurled(13, 14, 16, false);
-        const pinkyCurled = isCurled(17, 18, 20, false);
-
-        // 1) Finger-gun check (index extended + thumb clearly extended) -> ALWAYS pen-up pause
-        if (indexExt && isThumbExtended(landmarks, aspect, palmSize, currentlyGun) && !ringExt && !pinkyExt) {
-          return "gun";
-        }
-
-        // 2) While actively drawing/erasing: stay sticky!
-        // Only drop out on explicit stop gesture (open palm with 3+ fingers straight, OR clearly curled index/fist)
-        if (currentlyActive) {
-          const openPalm = indexExt && middleExt && ringExt && pinkyExt;
-          if (openPalm || indexCurled) {
-            return "idle";
-          }
-          return "pen";
-        }
-
-        // 3) Entering pen mode from idle: index straight with other 3 fingers curled
-        if (indexExt && middleCurled && ringCurled && pinkyCurled) {
-          return "pen";
-        }
-
-        return "idle";
+      function isFingerFolded(lm, mcp, pip, tip, aspect) {
+        return jointAngleDeg3D(lm[mcp], lm[pip], lm[tip], aspect) < 122;
       }
 
-      // Second hand clutch: 3D fist or thumb-index pinch with hysteresis
-      function isClutchHandActive(landmarks) {
-        const vw = videoEl.videoWidth || 640;
-        const vh = videoEl.videoHeight || 480;
-        const aspect = vw / vh;
-        const wrist = landmarks[0];
-        const palmSize = Math.max(dist3D(wrist, landmarks[9], aspect), 0.001);
-
-        const pinchDist = dist3D(landmarks[4], landmarks[8], aspect) / palmSize;
-        const pinchThresh = state.clutchActive ? 0.56 : 0.42;
-        if (pinchDist < pinchThresh) return true;
-
-        const isCurled3D = (mcp, pip, tip) => jointAngleDeg3D(landmarks[mcp], landmarks[pip], landmarks[tip], aspect) < 120;
+      function isIndexOnlyPose(lm, aspect) {
         return (
-          isCurled3D(5, 6, 8) &&
-          isCurled3D(9, 10, 12) &&
-          isCurled3D(13, 14, 16) &&
-          isCurled3D(17, 18, 20)
+          isFingerStraight(lm, 5, 6, 7, 8, aspect) &&
+          isFingerFolded(lm, 9, 10, 12, aspect) &&
+          isFingerFolded(lm, 13, 14, 16, aspect) &&
+          isFingerFolded(lm, 17, 18, 20, aspect)
         );
       }
 
-      function stabilizeGesture(raw) {
-        state.rawGesture = raw;
-        if (raw === state.candidateGesture) {
-          state.candidateFrames++;
-        } else {
-          state.candidateGesture = raw;
-          state.candidateFrames = 1;
-        }
-        // Require steady frames so 1-frame thumb/finger glitches NEVER chop lines:
-        // - pen: 2 frames to start
-        // - gun: 3 frames to intentionally lift pen
-        // - idle: 4 frames to drop out of drawing
-        const requiredFrames = raw === "pen" ? 2 : raw === "gun" ? 3 : 4;
-        if (state.candidateFrames >= requiredFrames) {
-          return state.candidateGesture;
-        }
-        if (state.isDrawing || state.isErasing) return "pen";
-        return state.mode === "hover" ? "idle" : state.mode;
+      function isOpenPalm(lm, aspect) {
+        return (
+          isFingerStraight(lm, 5, 6, 7, 8, aspect) &&
+          isFingerStraight(lm, 9, 10, 11, 12, aspect) &&
+          isFingerStraight(lm, 13, 14, 15, 16, aspect) &&
+          isFingerStraight(lm, 17, 18, 19, 20, aspect)
+        );
       }
 
       /* =====================================================================
-         7. Toolbar Actions & Air-Touch Dwell Selection
+         7. Highlighter Drawing (Solid ink on multiply + 0.45 opacity canvas)
          ===================================================================== */
-      let toastTimer = null;
-      function showToast(msg, duration = 1400) {
-        toastEl.textContent = msg;
-        toastEl.classList.add("is-visible");
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), duration);
+      function resetStroke(hs) {
+        hs.isDrawing = false;
+        hs.lastPt = null;
+        hs.lastMid = null;
       }
 
-      function updateStatusUI() {
-        statusBadge.dataset.mode = state.mode;
-        const penLabel = state.lineMode
-          ? (state.highlighterMode ? "형광펜 밑줄" : "직선/밑줄 모드")
-          : (state.highlighterMode ? "형광펜 모드" : "펜 모드");
-        const labels = {
-          pen: penLabel,
-          eraser: "지우개 모드",
-          idle: state.eraserMode ? "지우개 대기" : (state.highlighterMode ? "형광펜 대기" : "대기 모드"),
-          gun: "총 모양 (정지)",
-          hover: "버튼 선택 중",
-        };
-        statusModeText.textContent = labels[state.mode] || "대기 모드";
-        statusColorChip.style.background = state.color;
-        statusColorChip.style.opacity = state.highlighterMode ? "0.6" : "1";
-        statusBrushText.textContent = `${state.colorName} · ${state.lineWidth}px`;
-
-        const extras = [];
-        if (state.spacePressed) extras.push("Space");
-        if (state.clutchActive) extras.push("양손");
-        if (state.eraserMode) extras.push("지우개");
-        else if (state.highlighterMode) extras.push("형광펜");
-        if (state.lineMode && !state.eraserMode) extras.push("직선");
-        statusExtra.textContent = extras.join(" · ");
-      }
-
-      function triggerButtonPop(btn) {
-        btn.classList.remove("is-triggered");
-        void btn.offsetWidth;
-        btn.classList.add("is-triggered");
-        setTimeout(() => btn.classList.remove("is-triggered"), 360);
-      }
-
-      function executeButtonAction(btn) {
-        const action = btn.dataset.action;
-        triggerButtonPop(btn);
-
-        if (action === "color") {
-          state.color = btn.dataset.color;
-          state.colorName = btn.dataset.name;
-          state.eraserMode = false;
-          eraserBtn.classList.remove("is-on");
-          colorButtons.forEach((b) => b.classList.toggle("is-active", b === btn));
-          showToast(`색상: ${state.colorName}`);
-        } else if (action === "size") {
-          state.lineWidth = Number(btn.dataset.size);
-          sizeButtons.forEach((b) => b.classList.toggle("is-active", b === btn));
-          showToast(`굵기: ${btn.dataset.name} (${state.lineWidth}px)`);
-        } else if (action === "highlighter") {
-          commitActiveStroke(false);
-          state.highlighterMode = !state.highlighterMode;
-          if (state.highlighterMode) {
-            state.eraserMode = false;
-            eraserBtn.classList.remove("is-on");
-          }
-          highlighterBtn.classList.toggle("is-on", state.highlighterMode);
-          showToast(state.highlighterMode ? "형광펜 모드 ON (H)" : "일반 펜 모드");
-        } else if (action === "line") {
-          state.lineMode = !state.lineMode;
-          if (state.lineMode) {
-            state.eraserMode = false;
-            eraserBtn.classList.remove("is-on");
-          }
-          lineBtn.classList.toggle("is-on", state.lineMode);
-          showToast(state.lineMode ? "직선/밑줄 모드 ON" : "자유 그리기 모드");
-        } else if (action === "eraser") {
-          commitActiveStroke(false);
-          state.eraserMode = !state.eraserMode;
-          eraserBtn.classList.toggle("is-on", state.eraserMode);
-          showToast(state.eraserMode ? "지우개 모드 ON (E)" : (state.highlighterMode ? "형광펜 모드로 복귀" : "펜 모드로 복귀"));
-        } else if (action === "undo") {
-          if (state.strokes.length > 0) {
-            state.strokes.pop();
-            redrawAllStrokes();
-            showToast("마지막 획을 되돌렸습니다");
-          } else {
-            showToast("되돌릴 획이 없습니다");
-          }
-        } else if (action === "guide") {
-          state.showGuide = !state.showGuide;
-          guideBtn.classList.toggle("is-on", state.showGuide);
-          showToast(state.showGuide ? "줄노트 가이드 ON" : "줄노트 가이드 OFF");
-        } else if (action === "skeleton") {
-          state.showSkeleton = !state.showSkeleton;
-          skeletonBtn.classList.toggle("is-on", state.showSkeleton);
-          skeletonLabel.textContent = state.showSkeleton ? "뼈대 ON" : "뼈대 OFF";
-          showToast(state.showSkeleton ? "손 뼈대 표시 ON" : "손 뼈대 표시 OFF");
-        } else if (action === "clear") {
-          state.strokes = [];
-          state.activeStroke = null;
-          state.isDrawing = false;
-          state.isErasing = false;
-          drawCtx.clearRect(0, 0, state.viewW, state.viewH);
-          showToast("화면을 모두 지웠습니다");
-        } else if (action === "save") {
-          saveDrawingAsPNG();
-        }
-
-        updateStatusUI();
-      }
-
-      function saveDrawingAsPNG() {
-        const now = new Date();
-        const pad = (n) => String(n).padStart(2, "0");
-        const filename = `air-canvas-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
-
-        const link = document.createElement("a");
-        link.download = filename;
-        link.href = drawCanvas.toDataURL("image/png");
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        showToast("투명 배경 PNG 저장 완료");
-      }
-
-      airButtons.forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.preventDefault();
-          executeButtonAction(btn);
-        });
-      });
-
-      // Keyboard shortcuts: Space (hold to draw), H (toggle highlighter), E (toggle eraser), Ctrl/Cmd+Z (undo)
-      window.addEventListener("keydown", (e) => {
-        if (e.code === "Space" && !e.repeat && state.running) {
-          e.preventDefault();
-          state.spacePressed = true;
-          updateStatusUI();
-        } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "h" && !e.repeat) {
-          e.preventDefault();
-          executeButtonAction(highlighterBtn);
-        } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "e" && !e.repeat) {
-          e.preventDefault();
-          executeButtonAction(eraserBtn);
-        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-          e.preventDefault();
-          executeButtonAction(document.getElementById("btn-undo"));
-        }
-      });
-
-      window.addEventListener("keyup", (e) => {
-        if (e.code === "Space") {
-          state.spacePressed = false;
-          updateStatusUI();
-        }
-      });
-
-      function isPointInToolbarZone(x, y) {
-        const r = toolbarEl.getBoundingClientRect();
-        return (
-          x >= r.left - 12 &&
-          x <= r.right + 12 &&
-          y >= r.top - 12 &&
-          y <= r.bottom + TOOLBAR_SAFE_MARGIN
-        );
-      }
-
-      function findButtonAtPoint(x, y) {
-        for (const btn of airButtons) {
-          const r = btn.getBoundingClientRect();
-          if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-            return btn;
-          }
-        }
-        return null;
-      }
-
-      function clearHoverVisuals() {
-        if (state.hoveredBtn) {
-          state.hoveredBtn.classList.remove("is-hovering");
-          setButtonRingProgress(state.hoveredBtn, 0);
-        }
-        state.hoveredBtn = null;
-        state.hoverStartTime = 0;
-        state.hoverProgress = 0;
-      }
-
-      function processToolbarHover(x, y, now) {
-        state.inToolbarZone = isPointInToolbarZone(x, y);
-        toolbarEl.classList.toggle("is-paused", state.inToolbarZone);
-
-        const targetBtn = findButtonAtPoint(x, y);
-        if (state.lockedBtn && targetBtn !== state.lockedBtn) {
-          state.lockedBtn = null;
-        }
-
-        if (!targetBtn) {
-          clearHoverVisuals();
-          return false;
-        }
-
-        if (targetBtn !== state.hoveredBtn) {
-          clearHoverVisuals();
-          state.hoveredBtn = targetBtn;
-          state.hoveredBtn.classList.add("is-hovering");
-          state.hoverStartTime = now;
-          state.hoverProgress = 0;
-        }
-
-        if (state.lockedBtn === targetBtn) {
-          setButtonRingProgress(targetBtn, 0);
-          state.hoverProgress = 0;
-          return true;
-        }
-
-        const dwellMs = Number(targetBtn.dataset.dwell) || 500;
-        const progress = Math.min((now - state.hoverStartTime) / dwellMs, 1);
-        state.hoverProgress = progress;
-        setButtonRingProgress(targetBtn, progress);
-
-        if (progress >= 1) {
-          executeButtonAction(targetBtn);
-          state.lockedBtn = targetBtn;
-          setButtonRingProgress(targetBtn, 0);
-          state.hoverProgress = 0;
-        }
-
-        return true;
-      }
-
-      /* =====================================================================
-         8. Drawing, Erasing, Tail Trim & Hold-to-Line Straightening
-         ===================================================================== */
-      function smoothStrokePoints(pts, passes = STROKE_SMOOTH_PASSES) {
-        if (pts.length < 4) return pts;
-        let current = pts.map((p) => ({ x: p.x, y: p.y }));
-        for (let pass = 0; pass < passes; pass++) {
-          const next = [current[0]];
-          for (let i = 1; i < current.length - 1; i++) {
-            next.push({
-              x: current[i - 1].x * 0.25 + current[i].x * 0.5 + current[i + 1].x * 0.25,
-              y: current[i - 1].y * 0.25 + current[i].y * 0.5 + current[i + 1].y * 0.25,
-            });
-          }
-          next.push(current[current.length - 1]);
-          current = next;
-        }
-        return current;
-      }
-
-      function commitActiveStroke(trimTail = false) {
-        if (!state.activeStroke) return;
-
-        const st = state.activeStroke;
-        if (st.type === "line" && st.points.length >= 2) {
-          const snapped = snapStraightLine(st.points[0], st.points[1]);
-          st.points = [snapped.start, snapped.end];
-          state.strokes.push(st);
-          renderStrokeToCtx(drawCtx, st);
-        } else if (st.type === "freehand") {
-          // Tail trim: drop last 2 noisy points when finger lifts
-          if (trimTail && !state.didSnapCurrentStroke && st.points.length > TAIL_TRIM_POINTS + 4) {
-            st.points.splice(st.points.length - TAIL_TRIM_POINTS, TAIL_TRIM_POINTS);
-          }
-          // Post-stroke multi-pass smoothing turns wobbly webcam segments into smooth ink
-          if (!state.didSnapCurrentStroke && st.points.length >= 4) {
-            st.points = smoothStrokePoints(st.points, STROKE_SMOOTH_PASSES);
-          }
-          state.strokes.push(st);
-          redrawAllStrokes();
-        } else if (st.type === "eraser") {
-          state.strokes.push(st);
-        }
-
-        state.activeStroke = null;
-        state.isDrawing = false;
-        state.isErasing = false;
-        state.holdAnchorPt = null;
-        state.holdStartTime = 0;
-        state.didSnapCurrentStroke = false;
-      }
-
-      function handlePenPoint(pt, now) {
-        const strokeAlpha = state.highlighterMode ? HIGHLIGHTER_ALPHA : 1;
-
-        if (state.lineMode) {
-          // Explicit Straight Line / Underline mode
-          if (!state.isDrawing || !state.activeStroke || state.activeStroke.type !== "line") {
-            commitActiveStroke(false);
-            state.isDrawing = true;
-            state.activeStroke = {
-              type: "line",
-              color: state.color,
-              width: state.lineWidth,
-              alpha: strokeAlpha,
-              points: [{ x: pt.x, y: pt.y }, { x: pt.x, y: pt.y }],
-            };
-          } else {
-            state.activeStroke.points[1] = { x: pt.x, y: pt.y };
-          }
-          return;
-        }
-
-        // Freehand mode with Hold-to-Line auto straightening
-        if (!state.isDrawing || !state.activeStroke || state.activeStroke.type !== "freehand") {
-          commitActiveStroke(false);
-          state.isDrawing = true;
-          state.didSnapCurrentStroke = false;
-          state.activeStroke = {
-            type: "freehand",
-            color: state.color,
-            width: state.lineWidth,
-            alpha: strokeAlpha,
-            points: [{ x: pt.x, y: pt.y }],
-          };
-          state.holdAnchorPt = { x: pt.x, y: pt.y };
-          state.holdStartTime = now;
-          if (strokeAlpha >= 1) {
-            renderStrokeToCtx(drawCtx, state.activeStroke);
-          }
-          return;
-        }
-
-        const st = state.activeStroke;
-        const pts = st.points;
-        const prev = pts[pts.length - 1];
-
-        // If already snapped to a straight line, keep updating endpoint smoothly until pen lifts!
-        if (state.didSnapCurrentStroke) {
-          const snapped = snapStraightLine(pts[0], pt);
-          st.points = [snapped.start, snapped.end];
-          st.type = "line";
-          redrawAllStrokes();
-          return;
-        }
-
-        // Spatial deadzone: ignore tiny webcam jitter under MIN_DRAW_STEP_PX (4px)
-        const stepDist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
-        if (stepDist >= MIN_DRAW_STEP_PX) {
-          pts.push({ x: pt.x, y: pt.y });
-
-          // Opaque pen draws incrementally on drawCanvas for ultra-low latency.
-          // Translucent highlighter previews cleanly on uiCanvas in renderLoop to avoid dark overlapping seams!
-          if ((st.alpha === undefined || st.alpha >= 1)) {
-            if (pts.length === 2) {
-              const p0 = pts[0];
-              const p1 = pts[1];
-              drawCtx.save();
-              drawCtx.globalCompositeOperation = "source-over";
-              drawCtx.strokeStyle = st.color;
-              drawCtx.lineWidth = st.width;
-              drawCtx.lineCap = "round";
-              drawCtx.lineJoin = "round";
-              drawCtx.beginPath();
-              drawCtx.moveTo(p0.x, p0.y);
-              drawCtx.lineTo((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
-              drawCtx.stroke();
-              drawCtx.restore();
-            } else if (pts.length >= 3) {
-              const p0 = pts[pts.length - 3];
-              const p1 = pts[pts.length - 2];
-              const p2 = pts[pts.length - 1];
-              const mid1 = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
-              const mid2 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
-              drawCtx.save();
-              drawCtx.globalCompositeOperation = "source-over";
-              drawCtx.strokeStyle = st.color;
-              drawCtx.lineWidth = st.width;
-              drawCtx.lineCap = "round";
-              drawCtx.lineJoin = "round";
-              drawCtx.beginPath();
-              drawCtx.moveTo(mid1.x, mid1.y);
-              drawCtx.quadraticCurveTo(p1.x, p1.y, mid2.x, mid2.y);
-              drawCtx.stroke();
-              drawCtx.restore();
-            }
-          }
-        }
-
-        // Hold-to-Line detection (staying still at end of stroke for 0.35s)
-        const driftFromAnchor = Math.hypot(pt.x - state.holdAnchorPt.x, pt.y - state.holdAnchorPt.y);
-        const totalLen = Math.hypot(pt.x - pts[0].x, pt.y - pts[0].y);
-
-        if (driftFromAnchor > HOLD_MOVE_RADIUS_PX) {
-          state.holdAnchorPt = { x: pt.x, y: pt.y };
-          state.holdStartTime = now;
-        } else if (totalLen >= MIN_STRAIGHTEN_LEN_PX && now - state.holdStartTime >= HOLD_STRAIGHTEN_MS) {
-          const snapped = snapStraightLine(pts[0], pt);
-          st.type = "line";
-          st.points = [snapped.start, snapped.end];
-          state.didSnapCurrentStroke = true;
-          redrawAllStrokes();
-          showToast(snapped.horizontal ? "수평 밑줄로 보정됨" : "직선으로 보정됨", 900);
-        }
-      }
-
-      function handleEraserPoint(pt) {
-        if (!state.isErasing || !state.activeStroke || state.activeStroke.type !== "eraser") {
-          commitActiveStroke(false);
-          state.isErasing = true;
-          state.activeStroke = {
-            type: "eraser",
-            radius: ERASER_RADIUS,
-            points: [{ x: pt.x, y: pt.y }],
-          };
-          renderStrokeToCtx(drawCtx, state.activeStroke);
-          return;
-        }
-
-        const pts = state.activeStroke.points;
-        const prev = pts[pts.length - 1];
-        if (Math.hypot(pt.x - prev.x, pt.y - prev.y) < 1.5) return;
-
-        pts.push({ x: pt.x, y: pt.y });
+      function drawHighlighterStep(hs, pt) {
         drawCtx.save();
-        drawCtx.globalCompositeOperation = "destination-out";
-        drawCtx.strokeStyle = "rgba(0,0,0,1)";
-        drawCtx.lineWidth = ERASER_RADIUS * 2;
+        drawCtx.globalCompositeOperation = "source-over";
+        drawCtx.strokeStyle = currentColor().hex;
+        drawCtx.fillStyle = currentColor().hex;
+        drawCtx.lineWidth = HIGHLIGHTER_WIDTH;
         drawCtx.lineCap = "round";
         drawCtx.lineJoin = "round";
-        drawCtx.beginPath();
-        drawCtx.moveTo(prev.x, prev.y);
-        drawCtx.lineTo(pt.x, pt.y);
-        drawCtx.stroke();
+
+        if (!hs.isDrawing || !hs.lastPt) {
+          drawCtx.beginPath();
+          drawCtx.arc(pt.x, pt.y, HIGHLIGHTER_WIDTH / 2, 0, Math.PI * 2);
+          drawCtx.fill();
+
+          hs.isDrawing = true;
+          hs.lastPt = { x: pt.x, y: pt.y };
+          hs.lastMid = { x: pt.x, y: pt.y };
+        } else {
+          const step = Math.hypot(pt.x - hs.lastPt.x, pt.y - hs.lastPt.y);
+          if (step >= MIN_DRAW_STEP_PX) {
+            const mid = {
+              x: (hs.lastPt.x + pt.x) / 2,
+              y: (hs.lastPt.y + pt.y) / 2,
+            };
+            drawCtx.beginPath();
+            drawCtx.moveTo(hs.lastMid.x, hs.lastMid.y);
+            drawCtx.quadraticCurveTo(hs.lastPt.x, hs.lastPt.y, mid.x, mid.y);
+            drawCtx.stroke();
+
+            hs.lastPt = { x: pt.x, y: pt.y };
+            hs.lastMid = mid;
+          }
+        }
         drawCtx.restore();
       }
 
       /* =====================================================================
-         9. Layer Rendering (Video / Guide / Skeleton / Live Line / Topmost Cursor)
+         8. Primary Hand Selection & Strict Priority Gesture Pipeline
          ===================================================================== */
-      function renderMirroredWebcam() {
-        const W = state.viewW;
-        const H = state.viewH;
-        const { offsetX, offsetY, drawW, drawH } = state.videoRect;
+      function choosePrimaryHand(hands) {
+        if (hands.length === 0) {
+          state.primaryHandKey = null;
+          return null;
+        }
 
-        videoCtx.clearRect(0, 0, W, H);
-        if (videoEl.readyState >= 2) {
-          videoCtx.save();
-          videoCtx.translate(W, 0);
-          videoCtx.scale(-1, 1);
-          videoCtx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
-          videoCtx.restore();
+        // Respect explicit user choice if present
+        if (state.preferredHand !== "auto") {
+          const matched = hands.find((h) => h.label === state.preferredHand);
+          if (matched) {
+            state.primaryHandKey = matched.key;
+            return matched;
+          }
+          return null;
+        }
+
+        // Auto: stick with previously locked primary hand if still visible
+        if (state.primaryHandKey) {
+          const locked = hands.find((h) => h.key === state.primaryHandKey);
+          if (locked) return locked;
+        }
+
+        // Otherwise lock onto the first detected hand
+        state.primaryHandKey = hands[0].key;
+        return hands[0];
+      }
+
+      function processPrimaryHand(hand, now) {
+        const lm = hand.landmarks;
+        const hs = getHandState(hand.key);
+        const vw = videoEl.videoWidth || 1280;
+        const vh = videoEl.videoHeight || 720;
+        const aspect = vw / vh;
+
+        // Normalize distances by palm size (wrist[0] -> middle MCP[9])
+        const palmSize = Math.max(dist3D(lm[0], lm[9], aspect), 0.001);
+        const thumbIndexNorm = dist3D(lm[4], lm[8], aspect) / palmSize;
+        const thumbMiddleNorm = dist3D(lm[4], lm[12], aspect) / palmSize;
+
+        const indexScreen = landmarkToScreen(lm[8]);
+        // Light EMA smoothing for buttery cursor & highlighter strokes
+        if (!hs.smoothIndex) {
+          hs.smoothIndex = { x: indexScreen.x, y: indexScreen.y };
         } else {
-          videoCtx.fillStyle = "#0b1120";
-          videoCtx.fillRect(0, 0, W, H);
-        }
-      }
-
-      function renderRuledGuide() {
-        const W = state.viewW;
-        const H = state.viewH;
-        const spacing = 64;
-        uiCtx.save();
-        uiCtx.strokeStyle = "rgba(255, 255, 255, 0.22)";
-        uiCtx.lineWidth = 1;
-        uiCtx.setLineDash([6, 8]);
-        for (let y = 130; y < H - 70; y += spacing) {
-          uiCtx.beginPath();
-          uiCtx.moveTo(36, y);
-          uiCtx.lineTo(W - 36, y);
-          uiCtx.stroke();
-        }
-        uiCtx.restore();
-      }
-
-      function renderHandSkeleton(landmarks, isClutch = false) {
-        const pts = landmarks.map(landmarkToScreen);
-        uiCtx.save();
-        uiCtx.strokeStyle = isClutch
-          ? state.clutchActive ? "rgba(52, 211, 153, 0.9)" : "rgba(251, 191, 36, 0.62)"
-          : "rgba(56, 189, 248, 0.68)";
-        uiCtx.lineWidth = 2.2;
-        uiCtx.lineCap = "round";
-        uiCtx.beginPath();
-        for (const [a, b] of HAND_CONNECTIONS) {
-          uiCtx.moveTo(pts[a].x, pts[a].y);
-          uiCtx.lineTo(pts[b].x, pts[b].y);
-        }
-        uiCtx.stroke();
-
-        for (let i = 0; i < pts.length; i++) {
-          const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
-          uiCtx.beginPath();
-          uiCtx.arc(pts[i].x, pts[i].y, isTip ? 5 : 3, 0, Math.PI * 2);
-          uiCtx.fillStyle =
-            !isClutch && i === 8
-              ? "#22d3ee"
-              : !isClutch && i === 4 && state.mode === "gun"
-              ? "#fbbf24"
-              : isTip
-              ? "#ffffff"
-              : "rgba(186, 230, 253, 0.85)";
-          uiCtx.fill();
-        }
-        uiCtx.restore();
-      }
-
-      function renderLiveLinePreview() {
-        if (!state.activeStroke || state.activeStroke.type !== "line" || state.didSnapCurrentStroke) return;
-        const pts = state.activeStroke.points;
-        if (pts.length < 2) return;
-
-        const snapped = snapStraightLine(pts[0], pts[1]);
-        uiCtx.save();
-        uiCtx.strokeStyle = state.color;
-        uiCtx.lineWidth = state.lineWidth;
-        uiCtx.lineCap = "round";
-        uiCtx.globalAlpha = state.highlighterMode ? HIGHLIGHTER_ALPHA : 0.85;
-        uiCtx.beginPath();
-        uiCtx.moveTo(snapped.start.x, snapped.start.y);
-        uiCtx.lineTo(snapped.end.x, snapped.end.y);
-        uiCtx.stroke();
-
-        if (snapped.horizontal) {
-          uiCtx.globalAlpha = 1;
-          uiCtx.setLineDash([5, 5]);
-          uiCtx.strokeStyle = "rgba(52, 211, 153, 0.95)";
-          uiCtx.lineWidth = 1.5;
-          uiCtx.beginPath();
-          uiCtx.moveTo(snapped.start.x - 18, snapped.start.y);
-          uiCtx.lineTo(snapped.end.x + 18, snapped.end.y);
-          uiCtx.stroke();
-        }
-        uiCtx.restore();
-      }
-
-      function renderCursorAndGauge() {
-        const indexPt = state.smoothIndex;
-        const eraserPt = state.smoothEraser;
-
-        if (state.mode === "eraser" && eraserPt) {
-          uiCtx.save();
-          uiCtx.beginPath();
-          uiCtx.arc(eraserPt.x, eraserPt.y, ERASER_RADIUS, 0, Math.PI * 2);
-          uiCtx.fillStyle = "rgba(255, 255, 255, 0.16)";
-          uiCtx.fill();
-          uiCtx.lineWidth = 2.5;
-          uiCtx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-          uiCtx.stroke();
-          uiCtx.beginPath();
-          uiCtx.arc(eraserPt.x, eraserPt.y, 4, 0, Math.PI * 2);
-          uiCtx.fillStyle = "#ffffff";
-          uiCtx.fill();
-          uiCtx.restore();
-          return;
+          hs.smoothIndex.x += 0.42 * (indexScreen.x - hs.smoothIndex.x);
+          hs.smoothIndex.y += 0.42 * (indexScreen.y - hs.smoothIndex.y);
         }
 
-        if (!indexPt) return;
+        /* -----------------------------------------------------------------
+           PRIORITY 1: PINCH ZOOM (Thumb[4] + Index[8])
+           Pinch close (<0.38) to engage, then spread to zoom IN / pinch to zoom OUT
+           ----------------------------------------------------------------- */
+        if (!hs.isZooming) {
+          if (thumbIndexNorm < ZOOM_ENGAGE_RATIO && thumbMiddleNorm > TAP_CONTACT_RATIO) {
+            hs.zoomEngageFrames++;
+            if (hs.zoomEngageFrames >= 2) {
+              hs.isZooming = true;
+              hs.zoomExitFrames = 0;
+              hs.lastPinchDist = thumbIndexNorm;
+              hs.tapStartTime = 0;
+              hs.tapProgress = 0;
+              hs.isContacting = false;
+              resetStroke(hs);
+            }
+          } else {
+            hs.zoomEngageFrames = 0;
+          }
+        } else {
+          // Update zoom smoothly based on relative change in thumb-index distance
+          if (hs.lastPinchDist !== null) {
+            const delta = thumbIndexNorm - hs.lastPinchDist;
+            if (Math.abs(delta) > 0.004) {
+              state.targetZoom = Math.max(
+                ZOOM_MIN,
+                Math.min(ZOOM_MAX, state.targetZoom * (1 + delta * ZOOM_SENSITIVITY))
+              );
+            }
+          }
+          hs.lastPinchDist = thumbIndexNorm;
 
-        if (state.mode === "hover" || state.inToolbarZone) {
-          const r = 20;
-          uiCtx.save();
-          uiCtx.beginPath();
-          uiCtx.arc(indexPt.x, indexPt.y, r, 0, Math.PI * 2);
-          uiCtx.strokeStyle = "rgba(255, 255, 255, 0.32)";
-          uiCtx.lineWidth = 4;
-          uiCtx.stroke();
+          // Exit zoom when user relaxes into open palm, curls index, or spreads super wide
+          const shouldExit =
+            isOpenPalm(lm, aspect) ||
+            thumbIndexNorm > ZOOM_EXIT_WIDE_RATIO ||
+            isFingerFolded(lm, 5, 6, 8, aspect);
 
-          if (state.hoverProgress > 0) {
-            const isDanger = state.hoveredBtn && state.hoveredBtn.classList.contains("btn-danger");
-            uiCtx.beginPath();
-            uiCtx.arc(indexPt.x, indexPt.y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * state.hoverProgress);
-            uiCtx.strokeStyle = isDanger ? "#fb7185" : "#22d3ee";
-            uiCtx.lineWidth = 4.5;
-            uiCtx.lineCap = "round";
-            uiCtx.stroke();
+          if (shouldExit) {
+            hs.zoomExitFrames++;
+            if (hs.zoomExitFrames >= 4) {
+              hs.isZooming = false;
+              hs.zoomEngageFrames = 0;
+              hs.zoomExitFrames = 0;
+              hs.lastPinchDist = null;
+            }
+          } else {
+            hs.zoomExitFrames = 0;
           }
 
-          uiCtx.beginPath();
-          uiCtx.arc(indexPt.x, indexPt.y, 5.5, 0, Math.PI * 2);
-          uiCtx.fillStyle = "#ffffff";
-          uiCtx.fill();
-          uiCtx.restore();
+          resetStroke(hs);
+          updateModeUI("zoom");
           return;
         }
 
-        if (state.mode === "pen") {
-          const radius = Math.max(state.lineWidth / 2, 4);
-          uiCtx.save();
-          uiCtx.beginPath();
-          uiCtx.arc(indexPt.x, indexPt.y, radius + 3.5, 0, Math.PI * 2);
-          uiCtx.strokeStyle = state.color === "#FFFFFF" ? "rgba(15, 23, 42, 0.82)" : "rgba(255, 255, 255, 0.92)";
-          uiCtx.lineWidth = 2.5;
-          uiCtx.stroke();
+        /* -----------------------------------------------------------------
+           PRIORITY 2: HIGHLIGHTER COLOR CHANGE (Thumb[4] + Middle[12] tap)
+           Blocked if thumb-index < 0.40 (prevents conflict with pinch zoom)
+           ----------------------------------------------------------------- */
+        const nearZoomConflict = thumbIndexNorm < ZOOM_CONFLICT_RATIO;
+        const inCooldown = now - hs.lastColorSwitchAt < TAP_COOLDOWN_MS;
+        const isTouchingMiddle = thumbMiddleNorm <= TAP_CONTACT_RATIO;
+        const isReleasedMiddle = thumbMiddleNorm >= TAP_RELEASE_RATIO;
 
-          uiCtx.beginPath();
-          uiCtx.arc(indexPt.x, indexPt.y, radius, 0, Math.PI * 2);
-          uiCtx.globalAlpha = state.highlighterMode ? 0.52 : 1;
-          uiCtx.fillStyle = state.color;
-          uiCtx.fill();
-          uiCtx.restore();
+        if (isReleasedMiddle) {
+          hs.tapLocked = false;
+          hs.isContacting = false;
+          hs.tapStartTime = 0;
+          hs.tapProgress = 0;
+        } else if (isTouchingMiddle && !nearZoomConflict) {
+          hs.isContacting = true;
+          // Pause drawing immediately whenever color tap is sensed
+          resetStroke(hs);
+
+          if (!hs.tapLocked && !inCooldown) {
+            if (hs.tapStartTime === 0) {
+              hs.tapStartTime = now;
+            }
+            const elapsed = now - hs.tapStartTime;
+            hs.tapProgress = Math.min(elapsed / TAP_HOLD_MS, 1);
+
+            if (hs.tapProgress >= 1) {
+              cycleColor();
+              hs.tapLocked = true;
+              hs.lastColorSwitchAt = now;
+              hs.tapStartTime = 0;
+              hs.tapProgress = 0;
+            }
+          } else {
+            hs.tapProgress = 0;
+          }
+
+          updateModeUI("color");
+          return;
+        } else {
+          // Released below hysteresis or blocked by zoom proximity
+          hs.tapStartTime = 0;
+          hs.tapProgress = 0;
+          hs.isContacting = false;
+        }
+
+        // Brief drawing freeze right after color switch to prevent stray marks
+        if (inCooldown) {
+          resetStroke(hs);
+          updateModeUI("color");
           return;
         }
 
-        if (state.mode === "gun") {
-          // Finger-gun pause indicator: amber dashed hollow ring (pen lifted!)
-          uiCtx.save();
-          uiCtx.beginPath();
-          uiCtx.arc(indexPt.x, indexPt.y, 13, 0, Math.PI * 2);
-          uiCtx.setLineDash([4, 4]);
-          uiCtx.strokeStyle = "#fbbf24";
-          uiCtx.lineWidth = 2.4;
-          uiCtx.stroke();
-          uiCtx.setLineDash([]);
-          uiCtx.beginPath();
-          uiCtx.arc(indexPt.x, indexPt.y, 3.5, 0, Math.PI * 2);
-          uiCtx.fillStyle = "#fbbf24";
-          uiCtx.fill();
-          uiCtx.restore();
+        /* -----------------------------------------------------------------
+           PRIORITY 3: HIGHLIGHTER DRAWING (Index finger only extended)
+           ----------------------------------------------------------------- */
+        if (isIndexOnlyPose(lm, aspect)) {
+          drawHighlighterStep(hs, hs.smoothIndex);
+          updateModeUI("draw");
           return;
         }
 
-        // Standby cursor
-        uiCtx.save();
-        uiCtx.beginPath();
-        uiCtx.arc(indexPt.x, indexPt.y, 10, 0, Math.PI * 2);
-        uiCtx.strokeStyle = "rgba(255, 255, 255, 0.72)";
-        uiCtx.lineWidth = 2;
-        uiCtx.stroke();
-        uiCtx.beginPath();
-        uiCtx.arc(indexPt.x, indexPt.y, 3, 0, Math.PI * 2);
-        uiCtx.fillStyle = "rgba(255, 255, 255, 0.88)";
-        uiCtx.fill();
-        uiCtx.restore();
+        resetStroke(hs);
+        updateModeUI("idle");
       }
 
       /* =====================================================================
-         10. MediaPipe Hands Callback & Render Loop
+         9. Landmark Visualization (Green Dots + Red Skeleton Lines) & Gauges
+         ===================================================================== */
+      function renderLandmarksAndUI(primaryHand) {
+        lmCtx.clearRect(0, 0, state.viewW, state.viewH);
+
+        for (const hand of state.latestHands) {
+          const pts = hand.landmarks.map(landmarkToScreen);
+          const isPrimary = primaryHand && hand.key === primaryHand.key;
+
+          // Red skeleton bone lines
+          lmCtx.save();
+          lmCtx.strokeStyle = isPrimary ? "#FF1744" : "rgba(255, 23, 68, 0.72)";
+          lmCtx.lineWidth = isPrimary ? 2.6 : 2.0;
+          lmCtx.lineCap = "round";
+          lmCtx.beginPath();
+          for (const [a, b] of HAND_CONNECTIONS) {
+            lmCtx.moveTo(pts[a].x, pts[a].y);
+            lmCtx.lineTo(pts[b].x, pts[b].y);
+          }
+          lmCtx.stroke();
+
+          // Green joint dots (all 21 landmarks per hand => up to 42 total)
+          for (let i = 0; i < pts.length; i++) {
+            const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
+            lmCtx.beginPath();
+            lmCtx.arc(pts[i].x, pts[i].y, isTip ? 5.2 : 3.8, 0, Math.PI * 2);
+            lmCtx.fillStyle = "#00E676";
+            lmCtx.fill();
+            lmCtx.strokeStyle = "rgba(0, 0, 0, 0.45)";
+            lmCtx.lineWidth = 1;
+            lmCtx.stroke();
+          }
+          lmCtx.restore();
+        }
+
+        if (!primaryHand) return;
+        const hs = getHandState(primaryHand.key);
+        const lm = primaryHand.landmarks;
+        const pThumb = landmarkToScreen(lm[4]);
+        const pIndex = landmarkToScreen(lm[8]);
+        const pMiddle = landmarkToScreen(lm[12]);
+
+        // Pinch zoom visual line between thumb(4) and index(8)
+        if (hs.isZooming) {
+          lmCtx.save();
+          lmCtx.strokeStyle = "#38bdf8";
+          lmCtx.lineWidth = 3;
+          lmCtx.setLineDash([6, 5]);
+          lmCtx.beginPath();
+          lmCtx.moveTo(pThumb.x, pThumb.y);
+          lmCtx.lineTo(pIndex.x, pIndex.y);
+          lmCtx.stroke();
+          lmCtx.restore();
+          return;
+        }
+
+        // Thumb + Middle 0.3s circular dwell progress gauge at midpoint
+        if (hs.isContacting && hs.tapProgress > 0) {
+          const midX = (pThumb.x + pMiddle.x) / 2;
+          const midY = (pThumb.y + pMiddle.y) / 2;
+          const r = 20;
+          const upcoming = nextColor().hex;
+
+          lmCtx.save();
+          lmCtx.beginPath();
+          lmCtx.arc(midX, midY, r, 0, Math.PI * 2);
+          lmCtx.fillStyle = "rgba(15, 23, 42, 0.55)";
+          lmCtx.fill();
+          lmCtx.strokeStyle = "rgba(255, 255, 255, 0.3)";
+          lmCtx.lineWidth = 4;
+          lmCtx.stroke();
+
+          lmCtx.beginPath();
+          lmCtx.arc(midX, midY, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hs.tapProgress);
+          lmCtx.strokeStyle = upcoming;
+          lmCtx.lineWidth = 4.5;
+          lmCtx.lineCap = "round";
+          lmCtx.stroke();
+
+          lmCtx.beginPath();
+          lmCtx.arc(midX, midY, 5, 0, Math.PI * 2);
+          lmCtx.fillStyle = upcoming;
+          lmCtx.fill();
+          lmCtx.restore();
+          return;
+        }
+
+        // Index-only translucent circular highlighter cursor at fingertip(8)
+        if (state.mode === "draw" && hs.smoothIndex) {
+          const r = HIGHLIGHTER_WIDTH / 2;
+          lmCtx.save();
+          lmCtx.beginPath();
+          lmCtx.arc(hs.smoothIndex.x, hs.smoothIndex.y, r, 0, Math.PI * 2);
+          lmCtx.fillStyle = currentColor().hex;
+          lmCtx.globalAlpha = 0.45;
+          lmCtx.fill();
+          lmCtx.globalAlpha = 0.95;
+          lmCtx.strokeStyle = currentColor().hex;
+          lmCtx.lineWidth = 2.5;
+          lmCtx.stroke();
+          lmCtx.restore();
+        }
+      }
+
+      /* =====================================================================
+         10. MediaPipe Hands Callback & Smooth Render Loop
          ===================================================================== */
       function onHandResults(results) {
         const now = performance.now();
-        const handsList = results.multiHandLandmarks;
+        const landmarksList = results.multiHandLandmarks || [];
+        const handednessList = results.multiHandedness || [];
 
-        if (!handsList || handsList.length === 0) {
-          // Grace period: don't immediately chop an active line on 1-3 dropped webcam frames
-          if (state.isDrawing || state.isErasing) {
-            if (state.lostHandAt === 0) state.lostHandAt = now;
-            if (now - state.lostHandAt < PEN_UP_GRACE_MS) {
-              return;
-            }
-          }
-          commitActiveStroke(true);
-          state.lostHandAt = 0;
-          state.gestureDropAt = 0;
-          state.lastIndexPt = null;
-          state.lastIndexTime = 0;
-          state.currentSpeed = 0;
-          state.primaryLandmarks = null;
-          state.clutchLandmarks = null;
-          state.clutchActive = false;
-          state.smoothIndex = null;
-          state.smoothEraser = null;
-          state.indexFilter.reset();
-          state.eraserFilter.reset();
-          state.inToolbarZone = false;
-          toolbarEl.classList.remove("is-paused");
-          clearHoverVisuals();
-          state.lockedBtn = null;
-          state.mode = "idle";
-          updateStatusUI();
-          return;
+        const hands = landmarksList.map((landmarks, idx) => {
+          const rawLabel = handednessList[idx]?.label || `hand${idx}`;
+          // Keep state isolated per hand label/index
+          return {
+            key: rawLabel === "Left" || rawLabel === "Right" ? rawLabel : `hand${idx}`,
+            label: rawLabel,
+            landmarks,
+          };
+        });
+
+        // Disambiguate if MediaPipe reports the same label for both hands
+        if (hands.length === 2 && hands[0].key === hands[1].key) {
+          hands[0].key = `${hands[0].key}_0`;
+          hands[1].key = `${hands[1].key}_1`;
         }
 
-        // Hand is visible -> reset lost-hand grace timer
-        state.lostHandAt = 0;
+        state.latestHands = hands;
 
-        // If 2 hands detected: assign the rightmost hand (mirrored screen X larger) as primary drawing hand,
-        // and the other hand as the optional pen-clutch switch!
-        let primary = handsList[0];
-        let clutch = null;
-        if (handsList.length >= 2) {
-          const x0 = landmarkToScreen(handsList[0][0]).x;
-          const x1 = landmarkToScreen(handsList[1][0]).x;
-          if (x0 >= x1) {
-            primary = handsList[0];
-            clutch = handsList[1];
-          } else {
-            primary = handsList[1];
-            clutch = handsList[0];
+        // Reset stroke/tap on hands that disappeared
+        const activeKeys = new Set(hands.map((h) => h.key));
+        state.handStates.forEach((hs, key) => {
+          if (!activeKeys.has(key)) {
+            resetStroke(hs);
+            hs.isZooming = false;
+            hs.zoomEngageFrames = 0;
+            hs.lastPinchDist = null;
+            hs.tapStartTime = 0;
+            hs.tapProgress = 0;
+            hs.isContacting = false;
+            hs.smoothIndex = null;
           }
-        }
+        });
 
-        state.primaryLandmarks = primary;
-        state.clutchLandmarks = clutch;
-        state.clutchActive = clutch ? isClutchHandActive(clutch) : false;
-
-        const rawIndex = landmarkToScreen(primary[8]);
-        state.smoothIndex = state.indexFilter.filter(rawIndex, now);
-        state.smoothEraser = state.smoothIndex;
-
-        // Calculate real-time fingertip speed (px/s) for velocity-aware stroke lock
-        if (state.lastIndexPt && state.lastIndexTime > 0) {
-          const dtSec = Math.max((now - state.lastIndexTime) / 1000, 1 / 120);
-          state.currentSpeed = Math.hypot(rawIndex.x - state.lastIndexPt.x, rawIndex.y - state.lastIndexPt.y) / dtSec;
+        const primary = choosePrimaryHand(hands);
+        if (primary) {
+          processPrimaryHand(primary, now);
         } else {
-          state.currentSpeed = 0;
+          updateModeUI("idle");
         }
-        state.lastIndexPt = { x: rawIndex.x, y: rawIndex.y };
-        state.lastIndexTime = now;
-
-        // Air-touch toolbar hover detection (works in all hand poses)
-        const isOverButton = processToolbarHover(state.smoothIndex.x, state.smoothIndex.y, now);
-        if (state.inToolbarZone || isOverButton) {
-          commitActiveStroke(false);
-          state.gestureDropAt = 0;
-          state.mode = isOverButton ? "hover" : "idle";
-          updateStatusUI();
-          return;
-        }
-
-        // Gesture classification (no error-prone auto-pinch eraser)
-        const rawGesture = classifyPrimaryGesture(primary);
-        let gesture = stabilizeGesture(rawGesture);
-
-        // Velocity-aware stroke lock: while actively drawing/erasing AND moving quickly,
-        // ignore motion-blur distortions that falsely look like "gun" or "idle"!
-        const isFastMoving = state.currentSpeed >= FAST_SPEED_LOCK_PX_S;
-        if ((state.isDrawing || state.isErasing) && isFastMoving) {
-          gesture = "pen";
-        }
-
-        // Spacebar OR two-hand clutch forces active tool cleanly without bending drawing fingers!
-        const forceActive = state.spacePressed || state.clutchActive;
-        if (forceActive) {
-          gesture = "pen";
-        }
-
-        if (gesture === "pen") {
-          state.gestureDropAt = 0;
-          if (state.eraserMode) {
-            state.mode = "eraser";
-            handleEraserPoint(state.smoothIndex);
-          } else {
-            state.mode = "pen";
-            handlePenPoint(state.smoothIndex, now);
-          }
-        } else if (gesture === "gun") {
-          // Intentional gun-shape pause stops immediately (after 3 stable frames in stabilizeGesture)
-          commitActiveStroke(true);
-          state.gestureDropAt = 0;
-          state.mode = "gun";
-        } else {
-          // Grace buffer on brief "idle" flicker so curves don't break into segments
-          if ((state.isDrawing || state.isErasing)) {
-            if (state.gestureDropAt === 0) state.gestureDropAt = now;
-            if (now - state.gestureDropAt < PEN_UP_GRACE_MS) {
-              if (state.eraserMode) {
-                state.mode = "eraser";
-                handleEraserPoint(state.smoothIndex);
-              } else {
-                state.mode = "pen";
-                handlePenPoint(state.smoothIndex, now);
-              }
-              updateStatusUI();
-              return;
-            }
-          }
-          commitActiveStroke(true);
-          state.gestureDropAt = 0;
-          state.mode = "idle";
-        }
-
-        updateStatusUI();
       }
 
       function renderLoop() {
         if (!state.running) return;
 
-        // 1) Video background layer
-        renderMirroredWebcam();
+        // Smooth camera stage zoom interpolation
+        state.displayZoom += (state.targetZoom - state.displayZoom) * 0.25;
+        if (Math.abs(state.displayZoom - 1.0) < 0.002) {
+          state.displayZoom = 1.0;
+        }
+        cameraStage.style.transform = `scale(${state.displayZoom.toFixed(4)})`;
+        zoomLabel.textContent = `${state.displayZoom.toFixed(2)}x`;
 
-        // 2) Topmost UI layer (always above drawings!)
-        uiCtx.clearRect(0, 0, state.viewW, state.viewH);
-        if (state.showGuide) {
-          renderRuledGuide();
-        }
-        renderLiveLinePreview();
-        // Seamless live preview for active translucent highlighter strokes
-        if (
-          state.activeStroke &&
-          state.activeStroke.type === "freehand" &&
-          state.activeStroke.alpha !== undefined &&
-          state.activeStroke.alpha < 1
-        ) {
-          renderStrokeToCtx(uiCtx, state.activeStroke);
-        }
-        if (state.showSkeleton) {
-          if (state.primaryLandmarks) renderHandSkeleton(state.primaryLandmarks, false);
-          if (state.clutchLandmarks) renderHandSkeleton(state.clutchLandmarks, true);
-        }
-        if (state.primaryLandmarks) {
-          renderCursorAndGauge();
-        }
+        // Render green dots, red bones, cursor, and dwell ring
+        const primary =
+          state.latestHands.find((h) => h.key === state.primaryHandKey) || null;
+        renderLandmarksAndUI(primary);
 
-        // Send frame to MediaPipe Hands (decoupled non-blocking)
+        // Non-blocking inference frame dispatch
         if (hands && !state.processing && videoEl.readyState >= 2) {
           state.processing = true;
           hands
@@ -2206,7 +1276,33 @@
       }
 
       /* =====================================================================
-         11. Initialization (Precision model + high frameRate + anti-drop tracking)
+         11. HUD Control Listeners
+         ===================================================================== */
+      handSelect.addEventListener("change", () => {
+        state.preferredHand = handSelect.value;
+        state.primaryHandKey = null;
+        showToast(
+          state.preferredHand === "auto"
+            ? "기준 손: 자동"
+            : state.preferredHand === "Right"
+            ? "기준 손: 오른손"
+            : "기준 손: 왼손",
+          1000
+        );
+      });
+
+      resetZoomBtn.addEventListener("click", () => {
+        state.targetZoom = 1.0;
+        showToast("배율 1.00x 초기화", 900);
+      });
+
+      clearBtn.addEventListener("click", () => {
+        drawCtx.clearRect(0, 0, state.viewW, state.viewH);
+        showToast("형광펜을 지웠습니다", 1000);
+      });
+
+      /* =====================================================================
+         12. Webcam & MediaPipe Hands Initialization
          ===================================================================== */
       let hands = null;
 
@@ -2220,14 +1316,14 @@
             throw new Error("이 브라우저에서는 웹캠(getUserMedia)을 지원하지 않습니다.");
           }
           if (typeof Hands === "undefined") {
-            throw new Error("MediaPipe Hands 라이브러리를 불러오지 못했습니다. 네트워크 연결을 확인해 주세요.");
+            throw new Error("MediaPipe Hands 라이브러리를 불러오지 못했습니다.");
           }
 
           const stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: "user",
-              width: { ideal: 640 },
-              height: { ideal: 480 },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
               frameRate: { ideal: 60, min: 30 },
             },
             audio: false,
@@ -2240,27 +1336,27 @@
             };
           });
 
-          overlayStatus.textContent = "고정밀 손 인식 모델 로딩 중...";
+          overlayStatus.textContent = "양손 추적 모델(42개 랜드마크) 로딩 중...";
 
           hands = new Hands({
             locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`,
           });
 
           hands.setOptions({
-            maxNumHands: 2,          // Enables optional 2-hand clutch switch
-            modelComplexity: 1,      // Full model => much steadier landmarks & less wobble
-            minDetectionConfidence: 0.6,
-            minTrackingConfidence: 0.5, // Keeps tracking fast motion-blurred hands instead of dropping
+            maxNumHands: 2,          // Max 2 hands (42 landmarks)
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.55,
           });
 
           hands.onResults(onHandResults);
 
-          resizeCanvases();
-          updateStatusUI();
+          resizeCanvases(false);
+          syncColorUI(false);
           state.running = true;
 
           overlayEl.classList.add("is-hidden");
-          showToast("준비 완료! 검지(엄지 접기)로 그리기, 총 모양으로 펜 떼기", 2600);
+          showToast("준비 완료! 노랑 형광펜", 1600);
           requestAnimationFrame(renderLoop);
         } catch (err) {
           console.error(err);
@@ -2275,8 +1371,8 @@
 
       startBtn.addEventListener("click", startApp);
 
-      resizeCanvases();
-      updateStatusUI();
+      resizeCanvases(false);
+      syncColorUI(false);
     })();
   </script>
 </body>
