@@ -268,6 +268,13 @@
       box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
     }
 
+    .action-btn.btn-highlighter.is-on {
+      background: rgba(255, 214, 10, 0.26);
+      border-color: rgba(255, 214, 10, 0.92);
+      color: #fef08a;
+      box-shadow: 0 0 0 2px rgba(255, 214, 10, 0.22);
+    }
+
     .action-btn.btn-guide.is-on {
       background: rgba(251, 191, 36, 0.2);
       border-color: rgba(251, 191, 36, 0.78);
@@ -623,13 +630,13 @@
     <nav id="toolbar" aria-label="에어 캔버스 도구 모음">
       <!-- Color Palette -->
       <div class="tool-group" role="group" aria-label="색상 팔레트">
-        <button type="button" class="air-btn color-btn is-active" id="btn-color-red" data-action="color" data-color="#FF3B30" data-name="빨강" data-dwell="500" title="빨강">
+        <button type="button" class="air-btn color-btn" id="btn-color-red" data-action="color" data-color="#FF3B30" data-name="빨강" data-dwell="500" title="빨강">
           <span class="color-swatch" style="--swatch-color: #FF3B30;"></span>
         </button>
         <button type="button" class="air-btn color-btn" id="btn-color-orange" data-action="color" data-color="#FF9500" data-name="주황" data-dwell="500" title="주황">
           <span class="color-swatch" style="--swatch-color: #FF9500;"></span>
         </button>
-        <button type="button" class="air-btn color-btn" id="btn-color-yellow" data-action="color" data-color="#FFD60A" data-name="노랑" data-dwell="500" title="노랑">
+        <button type="button" class="air-btn color-btn is-active" id="btn-color-yellow" data-action="color" data-color="#FFD60A" data-name="노랑" data-dwell="500" title="노랑">
           <span class="color-swatch" style="--swatch-color: #FFD60A;"></span>
         </button>
         <button type="button" class="air-btn color-btn" id="btn-color-green" data-action="color" data-color="#34C759" data-name="초록" data-dwell="500" title="초록">
@@ -651,11 +658,11 @@
           <span class="size-dot" style="width: 6px; height: 6px;"></span>
           <span class="size-label">4px</span>
         </button>
-        <button type="button" class="air-btn size-btn is-active" id="btn-size-10" data-action="size" data-size="10" data-name="보통" data-dwell="500" title="보통 (10px)">
+        <button type="button" class="air-btn size-btn" id="btn-size-10" data-action="size" data-size="10" data-name="보통" data-dwell="500" title="보통 (10px)">
           <span class="size-dot" style="width: 13px; height: 13px;"></span>
           <span class="size-label">10px</span>
         </button>
-        <button type="button" class="air-btn size-btn" id="btn-size-20" data-action="size" data-size="20" data-name="굵게" data-dwell="500" title="굵게 (20px)">
+        <button type="button" class="air-btn size-btn is-active" id="btn-size-20" data-action="size" data-size="20" data-name="굵게" data-dwell="500" title="굵게 (20px)">
           <span class="size-dot" style="width: 22px; height: 22px;"></span>
           <span class="size-label">20px</span>
         </button>
@@ -665,6 +672,14 @@
 
       <!-- Drawing Assist & Edit Actions -->
       <div class="tool-group" role="group" aria-label="필기 보조 및 기능 버튼">
+        <button type="button" class="air-btn action-btn btn-highlighter is-on" id="btn-highlighter" data-action="highlighter" data-dwell="500" title="형광펜 ON/OFF (단축키 H)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m9 11-6 6v3h9l3-3" />
+            <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+          </svg>
+          <span>형광펜</span>
+        </button>
+
         <button type="button" class="air-btn action-btn btn-line" id="btn-line" data-action="line" data-dwell="500" title="직선/밑줄 모드 (ON 시 직선 및 수평 자동 스냅)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <line x1="4" y1="18" x2="20" y2="6" />
@@ -752,6 +767,8 @@
     <span>·</span>
     <span><strong>총 모양(검지+엄지)</strong> 펜 떼기</span>
     <span>·</span>
+    <span><strong>H</strong> 형광펜</span>
+    <span>·</span>
     <span><strong>E / [지우개]</strong> 지우기</span>
     <span>·</span>
     <span><strong>Ctrl+Z</strong> 되돌리기</span>
@@ -773,12 +790,12 @@
         </svg>
       </div>
       <h1>에어 캔버스</h1>
-      <p>3D 관절 각도 인식 · 고속 끊김 방지 잠금 · 자동 직선·수평 밑줄 보정을<br />지원하는 실시간 손 인식 가상 드로잉 앱입니다.</p>
+      <p>기본 <strong>노란 형광펜</strong>으로 시작하며, 3D 관절 각도 인식 · 고속 끊김 방지 잠금 ·<br />자동 직선·수평 밑줄 보정을 지원합니다.</p>
 
       <div class="guide-list">
         <div class="guide-item">
-          <div class="guide-emoji">☝️</div>
-          <div><strong>펜 모드 (그리기)</strong><br /><span>검지를 펴고 <strong>엄지를 접으면</strong> 어느 방향이든 그려집니다. 빠르게 움직여도 <strong>끊김 방지 잠금</strong>으로 이어지며, 끝에서 0.35초 멈추면 <strong>직선·수평 밑줄</strong>로 자동 보정됩니다.</span></div>
+          <div class="guide-emoji">🖍️</div>
+          <div><strong>형광펜 / 펜 모드 (기본: 노란 형광펜)</strong><br /><span>검지를 펴고 <strong>엄지를 접으면</strong> 그려집니다. 상단 <strong>[형광펜]</strong> 버튼(<strong>H 키</strong>)으로 일반 펜과 전환하며, 끝에서 0.35초 멈추면 <strong>직선·수평 밑줄</strong>로 보정됩니다.</span></div>
         </div>
         <div class="guide-item">
           <div class="guide-emoji">👉</div>
@@ -893,6 +910,7 @@
       const airButtons = Array.from(document.querySelectorAll(".air-btn"));
       const colorButtons = Array.from(document.querySelectorAll(".color-btn"));
       const sizeButtons = Array.from(document.querySelectorAll(".size-btn"));
+      const highlighterBtn = document.getElementById("btn-highlighter");
       const lineBtn = document.getElementById("btn-line");
       const eraserBtn = document.getElementById("btn-eraser");
       const guideBtn = document.getElementById("btn-guide");
@@ -914,6 +932,7 @@
          3. State & Tuning Constants
          ===================================================================== */
       const ERASER_RADIUS = 38;
+      const HIGHLIGHTER_ALPHA = 0.38;     // Translucent marker look on both webcam & paper/docs
       const TOOLBAR_SAFE_MARGIN = 14;
       const HOLD_STRAIGHTEN_MS = 350;     // Hold still for 0.35s to snap freehand -> straight line
       const HOLD_MOVE_RADIUS_PX = 14;     // Allowed drift while holding for straight snap
@@ -926,11 +945,12 @@
       const FAST_SPEED_LOCK_PX_S = 420;   // While moving faster than this, ignore pose-blur drops
 
       const state = {
-        color: "#FF3B30",
-        colorName: "빨강",
-        lineWidth: 10,
+        color: "#FFD60A",
+        colorName: "노랑",
+        lineWidth: 20,
         showSkeleton: true,
         showGuide: false,
+        highlighterMode: true,
         lineMode: false,
         eraserMode: false,
 
@@ -1108,11 +1128,13 @@
         ctx.save();
         if (stroke.type === "eraser") {
           ctx.globalCompositeOperation = "destination-out";
+          ctx.globalAlpha = 1;
           ctx.fillStyle = "rgba(0,0,0,1)";
           ctx.strokeStyle = "rgba(0,0,0,1)";
           ctx.lineWidth = stroke.radius * 2;
         } else {
           ctx.globalCompositeOperation = "source-over";
+          ctx.globalAlpha = stroke.alpha !== undefined ? stroke.alpha : 1;
           ctx.fillStyle = stroke.color;
           ctx.strokeStyle = stroke.color;
           ctx.lineWidth = stroke.width;
@@ -1387,21 +1409,26 @@
 
       function updateStatusUI() {
         statusBadge.dataset.mode = state.mode;
+        const penLabel = state.lineMode
+          ? (state.highlighterMode ? "형광펜 밑줄" : "직선/밑줄 모드")
+          : (state.highlighterMode ? "형광펜 모드" : "펜 모드");
         const labels = {
-          pen: state.lineMode ? "직선/밑줄 모드" : "펜 모드",
+          pen: penLabel,
           eraser: "지우개 모드",
-          idle: state.eraserMode ? "지우개 대기" : "대기 모드",
+          idle: state.eraserMode ? "지우개 대기" : (state.highlighterMode ? "형광펜 대기" : "대기 모드"),
           gun: "총 모양 (정지)",
           hover: "버튼 선택 중",
         };
         statusModeText.textContent = labels[state.mode] || "대기 모드";
         statusColorChip.style.background = state.color;
+        statusColorChip.style.opacity = state.highlighterMode ? "0.6" : "1";
         statusBrushText.textContent = `${state.colorName} · ${state.lineWidth}px`;
 
         const extras = [];
         if (state.spacePressed) extras.push("Space");
         if (state.clutchActive) extras.push("양손");
         if (state.eraserMode) extras.push("지우개");
+        else if (state.highlighterMode) extras.push("형광펜");
         if (state.lineMode && !state.eraserMode) extras.push("직선");
         statusExtra.textContent = extras.join(" · ");
       }
@@ -1428,6 +1455,15 @@
           state.lineWidth = Number(btn.dataset.size);
           sizeButtons.forEach((b) => b.classList.toggle("is-active", b === btn));
           showToast(`굵기: ${btn.dataset.name} (${state.lineWidth}px)`);
+        } else if (action === "highlighter") {
+          commitActiveStroke(false);
+          state.highlighterMode = !state.highlighterMode;
+          if (state.highlighterMode) {
+            state.eraserMode = false;
+            eraserBtn.classList.remove("is-on");
+          }
+          highlighterBtn.classList.toggle("is-on", state.highlighterMode);
+          showToast(state.highlighterMode ? "형광펜 모드 ON (H)" : "일반 펜 모드");
         } else if (action === "line") {
           state.lineMode = !state.lineMode;
           if (state.lineMode) {
@@ -1440,7 +1476,7 @@
           commitActiveStroke(false);
           state.eraserMode = !state.eraserMode;
           eraserBtn.classList.toggle("is-on", state.eraserMode);
-          showToast(state.eraserMode ? "지우개 모드 ON (E)" : "펜 모드로 복귀");
+          showToast(state.eraserMode ? "지우개 모드 ON (E)" : (state.highlighterMode ? "형광펜 모드로 복귀" : "펜 모드로 복귀"));
         } else if (action === "undo") {
           if (state.strokes.length > 0) {
             state.strokes.pop();
@@ -1493,12 +1529,15 @@
         });
       });
 
-      // Keyboard shortcuts: Space (hold to draw), E (toggle eraser), Ctrl/Cmd+Z (undo)
+      // Keyboard shortcuts: Space (hold to draw), H (toggle highlighter), E (toggle eraser), Ctrl/Cmd+Z (undo)
       window.addEventListener("keydown", (e) => {
         if (e.code === "Space" && !e.repeat && state.running) {
           e.preventDefault();
           state.spacePressed = true;
           updateStatusUI();
+        } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "h" && !e.repeat) {
+          e.preventDefault();
+          executeButtonAction(highlighterBtn);
         } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "e" && !e.repeat) {
           e.preventDefault();
           executeButtonAction(eraserBtn);
@@ -1641,6 +1680,8 @@
       }
 
       function handlePenPoint(pt, now) {
+        const strokeAlpha = state.highlighterMode ? HIGHLIGHTER_ALPHA : 1;
+
         if (state.lineMode) {
           // Explicit Straight Line / Underline mode
           if (!state.isDrawing || !state.activeStroke || state.activeStroke.type !== "line") {
@@ -1650,6 +1691,7 @@
               type: "line",
               color: state.color,
               width: state.lineWidth,
+              alpha: strokeAlpha,
               points: [{ x: pt.x, y: pt.y }, { x: pt.x, y: pt.y }],
             };
           } else {
@@ -1667,11 +1709,14 @@
             type: "freehand",
             color: state.color,
             width: state.lineWidth,
+            alpha: strokeAlpha,
             points: [{ x: pt.x, y: pt.y }],
           };
           state.holdAnchorPt = { x: pt.x, y: pt.y };
           state.holdStartTime = now;
-          renderStrokeToCtx(drawCtx, state.activeStroke);
+          if (strokeAlpha >= 1) {
+            renderStrokeToCtx(drawCtx, state.activeStroke);
+          }
           return;
         }
 
@@ -1688,43 +1733,46 @@
           return;
         }
 
-        // Spatial deadzone: ignore tiny webcam jitter under MIN_DRAW_STEP_PX (6px)
+        // Spatial deadzone: ignore tiny webcam jitter under MIN_DRAW_STEP_PX (4px)
         const stepDist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
         if (stepDist >= MIN_DRAW_STEP_PX) {
           pts.push({ x: pt.x, y: pt.y });
 
-          // Incremental draw on drawCanvas for ultra-low latency (including immediate 2-point flicks!)
-          if (pts.length === 2) {
-            const p0 = pts[0];
-            const p1 = pts[1];
-            drawCtx.save();
-            drawCtx.globalCompositeOperation = "source-over";
-            drawCtx.strokeStyle = st.color;
-            drawCtx.lineWidth = st.width;
-            drawCtx.lineCap = "round";
-            drawCtx.lineJoin = "round";
-            drawCtx.beginPath();
-            drawCtx.moveTo(p0.x, p0.y);
-            drawCtx.lineTo((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
-            drawCtx.stroke();
-            drawCtx.restore();
-          } else if (pts.length >= 3) {
-            const p0 = pts[pts.length - 3];
-            const p1 = pts[pts.length - 2];
-            const p2 = pts[pts.length - 1];
-            const mid1 = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
-            const mid2 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
-            drawCtx.save();
-            drawCtx.globalCompositeOperation = "source-over";
-            drawCtx.strokeStyle = st.color;
-            drawCtx.lineWidth = st.width;
-            drawCtx.lineCap = "round";
-            drawCtx.lineJoin = "round";
-            drawCtx.beginPath();
-            drawCtx.moveTo(mid1.x, mid1.y);
-            drawCtx.quadraticCurveTo(p1.x, p1.y, mid2.x, mid2.y);
-            drawCtx.stroke();
-            drawCtx.restore();
+          // Opaque pen draws incrementally on drawCanvas for ultra-low latency.
+          // Translucent highlighter previews cleanly on uiCanvas in renderLoop to avoid dark overlapping seams!
+          if ((st.alpha === undefined || st.alpha >= 1)) {
+            if (pts.length === 2) {
+              const p0 = pts[0];
+              const p1 = pts[1];
+              drawCtx.save();
+              drawCtx.globalCompositeOperation = "source-over";
+              drawCtx.strokeStyle = st.color;
+              drawCtx.lineWidth = st.width;
+              drawCtx.lineCap = "round";
+              drawCtx.lineJoin = "round";
+              drawCtx.beginPath();
+              drawCtx.moveTo(p0.x, p0.y);
+              drawCtx.lineTo((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
+              drawCtx.stroke();
+              drawCtx.restore();
+            } else if (pts.length >= 3) {
+              const p0 = pts[pts.length - 3];
+              const p1 = pts[pts.length - 2];
+              const p2 = pts[pts.length - 1];
+              const mid1 = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+              const mid2 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+              drawCtx.save();
+              drawCtx.globalCompositeOperation = "source-over";
+              drawCtx.strokeStyle = st.color;
+              drawCtx.lineWidth = st.width;
+              drawCtx.lineCap = "round";
+              drawCtx.lineJoin = "round";
+              drawCtx.beginPath();
+              drawCtx.moveTo(mid1.x, mid1.y);
+              drawCtx.quadraticCurveTo(p1.x, p1.y, mid2.x, mid2.y);
+              drawCtx.stroke();
+              drawCtx.restore();
+            }
           }
         }
 
@@ -1856,13 +1904,14 @@
         uiCtx.strokeStyle = state.color;
         uiCtx.lineWidth = state.lineWidth;
         uiCtx.lineCap = "round";
-        uiCtx.globalAlpha = 0.85;
+        uiCtx.globalAlpha = state.highlighterMode ? HIGHLIGHTER_ALPHA : 0.85;
         uiCtx.beginPath();
         uiCtx.moveTo(snapped.start.x, snapped.start.y);
         uiCtx.lineTo(snapped.end.x, snapped.end.y);
         uiCtx.stroke();
 
         if (snapped.horizontal) {
+          uiCtx.globalAlpha = 1;
           uiCtx.setLineDash([5, 5]);
           uiCtx.strokeStyle = "rgba(52, 211, 153, 0.95)";
           uiCtx.lineWidth = 1.5;
@@ -1935,6 +1984,7 @@
 
           uiCtx.beginPath();
           uiCtx.arc(indexPt.x, indexPt.y, radius, 0, Math.PI * 2);
+          uiCtx.globalAlpha = state.highlighterMode ? 0.52 : 1;
           uiCtx.fillStyle = state.color;
           uiCtx.fill();
           uiCtx.restore();
@@ -2124,6 +2174,15 @@
           renderRuledGuide();
         }
         renderLiveLinePreview();
+        // Seamless live preview for active translucent highlighter strokes
+        if (
+          state.activeStroke &&
+          state.activeStroke.type === "freehand" &&
+          state.activeStroke.alpha !== undefined &&
+          state.activeStroke.alpha < 1
+        ) {
+          renderStrokeToCtx(uiCtx, state.activeStroke);
+        }
         if (state.showSkeleton) {
           if (state.primaryLandmarks) renderHandSkeleton(state.primaryLandmarks, false);
           if (state.clutchLandmarks) renderHandSkeleton(state.clutchLandmarks, true);
